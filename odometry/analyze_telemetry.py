@@ -7,6 +7,7 @@ the lab computer without installing analysis packages.
 
 import argparse
 import csv
+import itertools
 import math
 from pathlib import Path
 
@@ -20,6 +21,11 @@ REQUIRED_COLUMNS = {
     "right_count",
 }
 
+RAW_COLUMNS = [
+    "timestamp_ms", "x_mm", "y_mm", "theta_rad", "left_pwm", "right_pwm",
+    "left_count", "right_count", "DN1", "DN2", "DN3", "DN4", "DN5", "signal",
+]
+
 
 def read_samples(path: Path):
     with path.open(newline="") as stream:
@@ -27,7 +33,20 @@ def read_samples(path: Path):
             line for line in stream
             if line.strip() and not line.lstrip().startswith("#")
         )
-        reader = csv.DictReader(lines)
+        first_line = next(lines, None)
+        if first_line is None:
+            return []
+        first_fields = next(csv.reader([first_line]))
+        if set(first_fields) >= REQUIRED_COLUMNS:
+            reader = csv.DictReader(itertools.chain([first_line], lines))
+        elif len(first_fields) == len(RAW_COLUMNS):
+            # Older captures may start directly with numeric telemetry rows
+            # before the labelled header feature was uploaded.
+            reader = csv.DictReader(
+                itertools.chain([first_line], lines), fieldnames=RAW_COLUMNS
+            )
+        else:
+            raise ValueError("CSV must have the labelled header or 14 raw telemetry fields")
         columns = set(reader.fieldnames or [])
         missing = REQUIRED_COLUMNS - columns
         if missing:
