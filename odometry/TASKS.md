@@ -20,6 +20,12 @@ scope.
 
 ## Current odometry contract
 
+The current `group-maze` baseline still provides ordinary line following and
+one-direction line-loss search only. It does not yet provide the agreed
+dead-end detector or a dedicated 180-degree turn state. Those behaviour states
+must be added or merged by the group behaviour owner before the end-to-end
+validation below can be run.
+
 The physical telemetry row is:
 
 ```text
