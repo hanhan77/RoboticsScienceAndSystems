@@ -12,7 +12,8 @@ Step 2 test, not a replay from the full route's `S` position:
 2. confirm line loss for 80 ms and stop;
 3. wait 400 ms so the phase is visible;
 4. rotate 180 degrees using differential-drive odometry;
-5. reacquire the line and continue following it.
+5. reacquire the line, follow it for 30 mm, and stop before the Step 3
+   intersection.
 
 If the line is not visible immediately after the turn, reacquisition uses a
 bounded +/-12 degree in-place scan. It never commands both wheels forwards, so
@@ -22,6 +23,8 @@ The overlay reports the current phase, predicted turn, heading error, turn
 centre drift, and line reacquisition time. The blue path and yellow centre
 marker show the simulated axle-centre trajectory. The 100 mm-wide body can
 visually overlap white around a 20 mm line even while its centre stays fixed.
+The controlled scenario does not continue into the next intersection because
+Step 3 route selection is outside this Step 2 validation.
 
 ## Verified ideal-model result
 
@@ -34,6 +37,7 @@ turn completed: 4230 ms, 180.01 degrees
 predicted heading error: +0.01 degrees
 turn centre drift: 0.000 mm
 line reacquired: 4240 ms, 10 ms after turn completion
+Step 2 validation complete: 4780 ms after 30.37 mm controlled following
 ```
 
 These values are deterministic outputs of the current ideal model. They are a

@@ -22,10 +22,12 @@ class Controller_c {
   final float REACQUIRE_TURN_PWM = 12.0;
   final float REACQUIRE_SWEEP_RAD = PI / 15.0;
   final int REACQUIRE_TIMEOUT_MS = 2000;
+  final float POST_REACQUIRE_FOLLOW_MM = 30.0;
   final int DEAD_END_CONFIRM_MS = 80;
   final int DEAD_END_STOP_MS = 400;
   final int WAITING = 0, FOLLOWING = 1, SEARCHING = 2, STOPPED = 3,
-    DEAD_END_STOP = 4, TURNING_180 = 5, REACQUIRING = 6;
+    DEAD_END_STOP = 4, TURNING_180 = 5, REACQUIRING = 6,
+    FOLLOWING_AFTER_REACQUISITION = 7, VALIDATION_COMPLETE = 8;
   int signal = 0, mode = WAITING;
   long lastUpdateMs = 0, lastTelemetryMs = 0, recoveryStartMs = 0;
   boolean validationEnabled = false;
@@ -42,6 +44,8 @@ class Controller_c {
   float turnEndX = 0;
   float turnEndY = 0;
   float reacquireBaseHeading = 0;
+  float reacquireX = 0;
+  float reacquireY = 0;
   int reacquireDirection = 1;
 
   /** @brief Returns the controller to its inactive waiting state. */
@@ -56,6 +60,7 @@ class Controller_c {
     turnStartHeading = turnEndHeading = 0;
     turnStartX = turnStartY = turnEndX = turnEndY = 0;
     reacquireBaseHeading = 0;
+    reacquireX = reacquireY = 0;
     reacquireDirection = 1;
   }
   /** @return The latched start signal: 0 while waiting, 1 once started. */
@@ -191,8 +196,9 @@ class Controller_c {
     if (mode == REACQUIRING) {
       if (anyDetected) {
         lineReacquiredMs = now;
-        mode = FOLLOWING;
-        validationEnabled = false;
+        reacquireX = robot.odometry.pose.x;
+        reacquireY = robot.odometry.pose.y;
+        mode = FOLLOWING_AFTER_REACQUISITION;
         applyLineFollowingPWM(robot);
         println("# sim_line_reacquired t_ms=" + now
           + " reacquisition_ms=" + reacquisitionTimeMs());
@@ -215,6 +221,32 @@ class Controller_c {
         float searchPwm = REACQUIRE_TURN_PWM * reacquireDirection;
         robot.setMotorPWM(-searchPwm, searchPwm);
       }
+      return;
+    }
+
+    if (mode == FOLLOWING_AFTER_REACQUISITION) {
+      float followedDistance = dist(reacquireX, reacquireY,
+        robot.odometry.pose.x, robot.odometry.pose.y);
+      if (!anyDetected) {
+        mode = STOPPED;
+        robot.setMotorPWM(0, 0);
+        println("# sim_post_reacquire_line_lost t_ms=" + now
+          + " distance_mm=" + nf(followedDistance, 0, 2));
+        return;
+      }
+      if (followedDistance >= POST_REACQUIRE_FOLLOW_MM) {
+        mode = VALIDATION_COMPLETE;
+        robot.setMotorPWM(0, 0);
+        println("# sim_validation_completed t_ms=" + now
+          + " post_reacquire_distance_mm=" + nf(followedDistance, 0, 2));
+        return;
+      }
+      applyLineFollowingPWM(robot);
+      return;
+    }
+
+    if (mode == VALIDATION_COMPLETE) {
+      robot.setMotorPWM(0, 0);
       return;
     }
 
@@ -262,6 +294,9 @@ class Controller_c {
     if (mode == DEAD_END_STOP) return "dead end detected / stopped";
     if (mode == TURNING_180) return "turning 180 degrees";
     if (mode == REACQUIRING) return "reacquiring line";
+    if (mode == FOLLOWING_AFTER_REACQUISITION)
+      return "line reacquired / controlled follow";
+    if (mode == VALIDATION_COMPLETE) return "Step 2 validation complete / stopped";
     if (mode == STOPPED) return "stopped";
     return "waiting";
   }
