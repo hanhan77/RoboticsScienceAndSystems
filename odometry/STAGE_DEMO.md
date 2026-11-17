@@ -4,8 +4,9 @@
 
 The `group-maze` Digital Twin now uses the group's `surface_ter.png` map and
 the experimentally calibrated effective wheel separation of `85.98 mm`.
-Pressing `V` restarts a deterministic scenario at the central vertical dead
-end:
+Pressing `V` restarts a deterministic scenario at the entrance to the central
+vertical dead-end branch used by official route Step 2. It is an isolated
+Step 2 test, not a replay from the full route's `S` position:
 
 1. follow the line towards the dead end;
 2. confirm line loss for 80 ms and stop;
@@ -13,19 +14,26 @@ end:
 4. rotate 180 degrees using differential-drive odometry;
 5. reacquire the line and continue following it.
 
-The overlay reports the current phase, predicted turn, heading error, and line
-reacquisition time. The blue path is the simulated encoder-odometry trajectory.
+If the line is not visible immediately after the turn, reacquisition uses a
+bounded +/-12 degree in-place scan. It never commands both wheels forwards, so
+the fallback cannot translate the axle centre into the white area.
+
+The overlay reports the current phase, predicted turn, heading error, turn
+centre drift, and line reacquisition time. The blue path and yellow centre
+marker show the simulated axle-centre trajectory. The 100 mm-wide body can
+visually overlap white around a 20 mm line even while its centre stays fixed.
 
 ## Verified ideal-model result
 
 The Processing sketch was compiled and one complete fixed-step run produced:
 
 ```text
-dead-end detected: 870 ms at (127.0, -23.6) mm
-turn started: 1270 ms at 90.00 degrees
-turn completed: 4710 ms, 180.01 degrees
+dead-end detected: 390 ms at (127.0, -23.6) mm
+turn started: 790 ms at 90.00 degrees
+turn completed: 4230 ms, 180.01 degrees
 predicted heading error: +0.01 degrees
-line reacquired: 4720 ms, 10 ms after turn completion
+turn centre drift: 0.000 mm
+line reacquired: 4240 ms, 10 ms after turn completion
 ```
 
 These values are deterministic outputs of the current ideal model. They are a

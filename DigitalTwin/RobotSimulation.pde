@@ -108,6 +108,17 @@ class RobotSimulation_c {
     stroke(40);
     strokeWeight(2);
     ellipse(0, 0, bodyRadiusMm, bodyRadiusMm);
+
+    // Axle and wheel markers make the differential-drive turn centre visible.
+    stroke(35);
+    strokeWeight(2);
+    line(0, -wheelSeparationMm / 2.0, 0, wheelSeparationMm / 2.0);
+    rectMode(CENTER);
+    fill(35);
+    noStroke();
+    rect(0, -wheelSeparationMm / 2.0, 16, 5);
+    rect(0, wheelSeparationMm / 2.0, 16, 5);
+
     stroke(40, 100, 220);
     strokeWeight(3);
     line(0, 0, bodyRadiusMm * .72, 0);
@@ -115,6 +126,10 @@ class RobotSimulation_c {
     noStroke();
     triangle(bodyRadiusMm * .92, 0, bodyRadiusMm * .62, bodyRadiusMm * .14,
       bodyRadiusMm * .62, -bodyRadiusMm * .14);
+    fill(255, 215, 30);
+    stroke(35);
+    strokeWeight(1.5);
+    ellipse(0, 0, 4, 4);
     for (int i = 0; i < sensors.length; i++) sensors[i].draw(surface.reading[i]);
     popMatrix();
   }

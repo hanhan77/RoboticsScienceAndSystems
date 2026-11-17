@@ -19,8 +19,10 @@ class Simulator {
   final float minimumZoom = 0.25;
   final float maximumZoom = 4.0;
   final int SANDBOX = 0, LIVE_COMPARISON = 1;
+  // Controlled Step 2 test: begin at the entrance to the central dead-end
+  // branch. This is intentionally not the complete route's S position.
   final float validationStartX = 127.0;
-  final float validationStartY = -72.0;
+  final float validationStartY = -45.0;
   final float validationStartTheta = PI / 2.0;
 
   /** @brief Surface-image centre in world coordinates, in mm. */
@@ -338,7 +340,9 @@ class Simulator {
     text("Scenario phase: " + controller.phaseLabel(),
       margin, margin + lineHeight * 3, contentWidth, lineHeight);
     text("Predicted turn: " + nf(controller.measuredTurnDegrees(robot), 0, 2)
-      + " deg   error: " + nf(controller.turnErrorDegrees(robot), 0, 2) + " deg",
+      + " deg   error: " + nf(controller.turnErrorDegrees(robot), 0, 2)
+      + " deg   centre drift: " + nf(controller.turnCentreDriftMm(robot), 0, 3)
+      + " mm",
       margin, margin + lineHeight * 4, contentWidth, lineHeight);
     String reacquisition = controller.reacquisitionTimeMs() < 0
       ? "pending" : controller.reacquisitionTimeMs() + " ms";

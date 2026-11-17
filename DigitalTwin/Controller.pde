@@ -19,6 +19,9 @@ class Controller_c {
   final float VALIDATION_TURN_PWM = 35.0;
   final float VALIDATION_FINE_TURN_PWM = 15.0;
   final float VALIDATION_TURN_RAD = PI;
+  final float REACQUIRE_TURN_PWM = 12.0;
+  final float REACQUIRE_SWEEP_RAD = PI / 15.0;
+  final int REACQUIRE_TIMEOUT_MS = 2000;
   final int DEAD_END_CONFIRM_MS = 80;
   final int DEAD_END_STOP_MS = 400;
   final int WAITING = 0, FOLLOWING = 1, SEARCHING = 2, STOPPED = 3,
@@ -31,8 +34,15 @@ class Controller_c {
   long turnStartedMs = -1;
   long turnCompletedMs = -1;
   long lineReacquiredMs = -1;
+  long reacquisitionStartedMs = -1;
   float turnStartHeading = 0;
   float turnEndHeading = 0;
+  float turnStartX = 0;
+  float turnStartY = 0;
+  float turnEndX = 0;
+  float turnEndY = 0;
+  float reacquireBaseHeading = 0;
+  int reacquireDirection = 1;
 
   /** @brief Returns the controller to its inactive waiting state. */
   void reset() {
@@ -42,7 +52,11 @@ class Controller_c {
     validationEnabled = false;
     deadEndCandidateMs = deadEndDetectedMs = turnStartedMs = -1;
     turnCompletedMs = lineReacquiredMs = -1;
+    reacquisitionStartedMs = -1;
     turnStartHeading = turnEndHeading = 0;
+    turnStartX = turnStartY = turnEndX = turnEndY = 0;
+    reacquireBaseHeading = 0;
+    reacquireDirection = 1;
   }
   /** @return The latched start signal: 0 while waiting, 1 once started. */
   int getSignal() {
@@ -139,6 +153,8 @@ class Controller_c {
       robot.setMotorPWM(0, 0);
       if (now - deadEndDetectedMs >= DEAD_END_STOP_MS) {
         turnStartHeading = robot.odometry.pose.theta;
+        turnStartX = robot.odometry.pose.x;
+        turnStartY = robot.odometry.pose.y;
         turnStartedMs = now;
         mode = TURNING_180;
         println("# sim_turn_started t_ms=" + now
@@ -151,12 +167,18 @@ class Controller_c {
       float turned = robot.odometry.pose.theta - turnStartHeading;
       if (turned >= VALIDATION_TURN_RAD) {
         turnEndHeading = robot.odometry.pose.theta;
+        turnEndX = robot.odometry.pose.x;
+        turnEndY = robot.odometry.pose.y;
         turnCompletedMs = now;
+        reacquisitionStartedMs = now;
+        reacquireBaseHeading = turnEndHeading;
+        reacquireDirection = 1;
         mode = REACQUIRING;
         robot.setMotorPWM(0, 0);
         println("# sim_turn_completed t_ms=" + now
           + " turn_deg=" + nf(measuredTurnDegrees(robot), 0, 2)
-          + " error_deg=" + nf(turnErrorDegrees(robot), 0, 2));
+          + " error_deg=" + nf(turnErrorDegrees(robot), 0, 2)
+          + " centre_drift_mm=" + nf(turnCentreDriftMm(robot), 0, 3));
         return;
       }
       float remaining = VALIDATION_TURN_RAD - turned;
@@ -175,7 +197,23 @@ class Controller_c {
         println("# sim_line_reacquired t_ms=" + now
           + " reacquisition_ms=" + reacquisitionTimeMs());
       } else {
-        robot.setMotorPWM(BASE_PWM * 0.55, BASE_PWM * 0.55);
+        if (now - reacquisitionStartedMs >= REACQUIRE_TIMEOUT_MS) {
+          mode = STOPPED;
+          robot.setMotorPWM(0, 0);
+          println("# sim_line_reacquisition_failed t_ms=" + now
+            + " timeout_ms=" + REACQUIRE_TIMEOUT_MS);
+          return;
+        }
+
+        // Search only by rotating about the axle centre. Equal and opposite
+        // wheel commands prevent the fallback from driving into white space.
+        float headingOffset = robot.odometry.pose.theta - reacquireBaseHeading;
+        if (reacquireDirection > 0 && headingOffset >= REACQUIRE_SWEEP_RAD)
+          reacquireDirection = -1;
+        else if (reacquireDirection < 0 && headingOffset <= -REACQUIRE_SWEEP_RAD)
+          reacquireDirection = 1;
+        float searchPwm = REACQUIRE_TURN_PWM * reacquireDirection;
+        robot.setMotorPWM(-searchPwm, searchPwm);
       }
       return;
     }
@@ -237,6 +275,14 @@ class Controller_c {
 
   float turnErrorDegrees(RobotSimulation_c robot) {
     return measuredTurnDegrees(robot) - 180.0;
+  }
+
+  /** @return Translation of the axle centre during the 180-degree turn. */
+  float turnCentreDriftMm(RobotSimulation_c robot) {
+    if (turnStartedMs < 0) return 0;
+    float endX = turnCompletedMs >= 0 ? turnEndX : robot.odometry.pose.x;
+    float endY = turnCompletedMs >= 0 ? turnEndY : robot.odometry.pose.y;
+    return dist(turnStartX, turnStartY, endX, endY);
   }
 
   long reacquisitionTimeMs() {
