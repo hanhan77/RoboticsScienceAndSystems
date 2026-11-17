@@ -12,7 +12,7 @@ class Controller_c {
   final int RECOVERY_TIMEOUT_MS = 5000;
   final float LINE_THRESHOLD = 1400;
   // Keep these values aligned with StampC3_Template/Controller.h.
-  final float BASE_PWM = 45;
+  final float BASE_PWM = 30;
   final float LINE_FOLLOW_GAIN = 0.01;
   final float RECOVERY_LEFT_PWM = -35.0;
   final float RECOVERY_RIGHT_PWM = 35.0;
@@ -23,6 +23,8 @@ class Controller_c {
   final float REACQUIRE_SWEEP_RAD = PI / 15.0;
   final int REACQUIRE_TIMEOUT_MS = 2000;
   final float POST_REACQUIRE_FOLLOW_MM = 30.0;
+  final int BEFORE_PIVOT_FORWARD_MS = 1100;
+  final int WHITE_FORWARD_MS = 500;
   final int DEAD_END_CONFIRM_MS = 80;
   final int DEAD_END_STOP_MS = 400;
   final int WAITING = 0, FOLLOWING = 1, SEARCHING = 2, STOPPED = 3,
@@ -46,6 +48,15 @@ class Controller_c {
   float reacquireBaseHeading = 0;
   float reacquireX = 0;
   float reacquireY = 0;
+  float lastTurn = -1.0;
+  float pivotStartHeading = 0;
+  int pivotDirection = 0;
+  int routePivotCount = 0;
+  boolean advancingBeforePivot = false;
+  boolean step2ApproachReady = false;
+  long beforePivotStartMs = 0;
+  long pivotStartMs = 0;
+  long whiteStartMs = -1;
   int reacquireDirection = 1;
 
   /** @brief Returns the controller to its inactive waiting state. */
@@ -61,6 +72,12 @@ class Controller_c {
     turnStartX = turnStartY = turnEndX = turnEndY = 0;
     reacquireBaseHeading = 0;
     reacquireX = reacquireY = 0;
+    lastTurn = -1.0;
+    pivotStartHeading = 0;
+    pivotDirection = routePivotCount = 0;
+    advancingBeforePivot = step2ApproachReady = false;
+    beforePivotStartMs = pivotStartMs = 0;
+    whiteStartMs = -1;
     reacquireDirection = 1;
   }
   /** @return The latched start signal: 0 while waiting, 1 once started. */
@@ -119,8 +136,7 @@ class Controller_c {
   }
   /** @brief Tests whether any surface channel is at or above the line threshold. */
   boolean lineDetected(RobotSimulation_c robot) {
-    if (robot.surface.reading[2] >= LINE_THRESHOLD) return true;
-    return false;
+    return anyLineDetected(robot);
   }
 
   /** @return True when at least one of the five modelled sensors sees black. */
@@ -135,8 +151,20 @@ class Controller_c {
   void runDeadEndValidation(RobotSimulation_c robot, long now) {
     boolean anyDetected = anyLineDetected(robot);
 
+    if (!step2ApproachReady) {
+      runSensorGuidedApproach(robot, now, anyDetected);
+      return;
+    }
+
     if (mode == FOLLOWING) {
-      if (anyDetected) {
+      boolean deadEndPattern =
+        robot.surface.reading[0] >= LINE_THRESHOLD
+        && robot.surface.reading[1] < LINE_THRESHOLD
+        && robot.surface.reading[2] < LINE_THRESHOLD
+        && robot.surface.reading[3] < LINE_THRESHOLD
+        && robot.surface.reading[4] >= LINE_THRESHOLD;
+      boolean deadEndEvidence = deadEndPattern || !anyDetected;
+      if (!deadEndEvidence) {
         deadEndCandidateMs = -1;
       } else {
         if (deadEndCandidateMs < 0) deadEndCandidateMs = now;
@@ -252,6 +280,100 @@ class Controller_c {
 
     robot.setMotorPWM(0, 0);
   }
+
+  /** @brief Follows the group's five-sensor route from S into Step 2. */
+  void runSensorGuidedApproach(RobotSimulation_c robot, long now,
+    boolean anyDetected) {
+    if (advancingBeforePivot) {
+      if (now - beforePivotStartMs < BEFORE_PIVOT_FORWARD_MS) {
+        robot.setMotorPWM(BASE_PWM, BASE_PWM);
+        return;
+      }
+      advancingBeforePivot = false;
+      pivotStartHeading = robot.odometry.pose.theta;
+      pivotStartMs = now;
+    }
+
+    if (pivotDirection != 0 && !advancingBeforePivot) {
+      float angleTravelled = pivotDirection
+        * (robot.odometry.pose.theta - pivotStartHeading);
+      if (angleTravelled >= HALF_PI) {
+        pivotDirection = 0;
+        routePivotCount++;
+        robot.setMotorPWM(0, 0);
+        println("# sim_route_pivot_completed count=" + routePivotCount
+          + " t_ms=" + now);
+        if (routePivotCount >= 3) {
+          step2ApproachReady = true;
+          mode = FOLLOWING;
+          deadEndCandidateMs = -1;
+          println("# sim_step2_approach_started t_ms=" + now
+            + " x_mm=" + nf(robot.odometry.pose.x, 0, 1)
+            + " y_mm=" + nf(robot.odometry.pose.y, 0, 1));
+        }
+      } else if (now - pivotStartMs >= RECOVERY_TIMEOUT_MS) {
+        pivotDirection = 0;
+        mode = STOPPED;
+        robot.setMotorPWM(0, 0);
+      } else {
+        robot.setMotorPWM(-35.0 * pivotDirection,
+          35.0 * pivotDirection);
+      }
+      return;
+    }
+
+    float[] readings = robot.surface.reading;
+    boolean centreBlack = readings[2] >= LINE_THRESHOLD;
+    boolean leftBlack = readings[0] >= LINE_THRESHOLD;
+    boolean rightBlack = readings[4] >= LINE_THRESHOLD;
+    boolean middleThreeBlack = centreBlack
+      && readings[1] >= LINE_THRESHOLD
+      && readings[3] >= LINE_THRESHOLD;
+
+    if (mode == FOLLOWING && middleThreeBlack && (leftBlack || rightBlack)) {
+      // The group upload chose randomly when both sides were black. For the
+      // agreed route, the central T junction must enter the Step 2 branch.
+      if (routePivotCount == 2) pivotDirection = 1;
+      else if (leftBlack && rightBlack) pivotDirection = 1;
+      else pivotDirection = leftBlack ? 1 : -1;
+      advancingBeforePivot = true;
+      beforePivotStartMs = now;
+      lastTurn = pivotDirection;
+      println("# sim_route_pivot_detected count=" + (routePivotCount + 1)
+        + " direction=" + pivotDirection + " t_ms=" + now);
+      return;
+    }
+
+    if (anyDetected) whiteStartMs = -1;
+    if (!anyDetected && mode == FOLLOWING) {
+      if (whiteStartMs < 0) whiteStartMs = now;
+      if (now - whiteStartMs < WHITE_FORWARD_MS) {
+        robot.setMotorPWM(BASE_PWM, BASE_PWM);
+        return;
+      }
+      whiteStartMs = -1;
+      mode = SEARCHING;
+      recoveryStartMs = now;
+    }
+
+    if (mode == SEARCHING && anyDetected) mode = FOLLOWING;
+    if (mode == SEARCHING && now - recoveryStartMs >= RECOVERY_TIMEOUT_MS)
+      mode = STOPPED;
+    if (mode == STOPPED) {
+      robot.setMotorPWM(0, 0);
+      return;
+    }
+    if (mode == SEARCHING) {
+      if (lastTurn < 0) robot.setMotorPWM(35, -35);
+      else robot.setMotorPWM(-35, 35);
+      return;
+    }
+
+    float turn = (readings[1] - readings[3]) * LINE_FOLLOW_GAIN;
+    if (abs(turn) > 0.1) lastTurn = turn;
+    robot.setMotorPWM(BASE_PWM - turn, BASE_PWM + turn);
+  }
+
   /** @brief Applies following, search, or stopped motor commands. */
   void runLineFollower(RobotSimulation_c robot, long now) {
     boolean detected = lineDetected(robot);
@@ -290,6 +412,10 @@ class Controller_c {
     if (!validationEnabled && lineReacquiredMs >= 0)
       return "line reacquired / following";
     if (!validationEnabled) return "nominal line following";
+    if (!step2ApproachReady && (advancingBeforePivot || pivotDirection != 0))
+      return "sensor-detected route turn " + (routePivotCount + 1);
+    if (!step2ApproachReady)
+      return "sensor line following from group S";
     if (mode == FOLLOWING) return "approaching dead end";
     if (mode == DEAD_END_STOP) return "dead end detected / stopped";
     if (mode == TURNING_180) return "turning 180 degrees";

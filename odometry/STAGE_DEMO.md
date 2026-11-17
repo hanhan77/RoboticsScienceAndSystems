@@ -4,16 +4,26 @@
 
 The `group-maze` Digital Twin now uses the group's `surface_ter.png` map and
 the experimentally calibrated effective wheel separation of `85.98 mm`.
-Pressing `V` restarts a deterministic scenario at the entrance to the central
-vertical dead-end branch used by official route Step 2. It is an isolated
-Step 2 test, not a replay from the full route's `S` position:
+Pressing `V` restarts a deterministic scenario from the group's official `S`
+pose at the left entrance of `surface_ter.png`. The simulated robot follows
+the agreed route to the central vertical dead-end branch used by Step 2:
 
-1. follow the line towards the dead end;
-2. confirm line loss for 80 ms and stop;
-3. wait 400 ms so the phase is visible;
-4. rotate 180 degrees using differential-drive odometry;
-5. reacquire the line, follow it for 30 mm, and stop before the Step 3
+1. leave `S` and follow the line using all five simulated surface sensors;
+2. enter the central dead-end branch and follow the line;
+3. confirm line loss for 80 ms and stop;
+4. wait 400 ms so the phase is visible;
+5. rotate 180 degrees using differential-drive odometry;
+6. reacquire the line, follow it for 30 mm, and stop before the Step 3
    intersection.
+
+The approach reuses the group's uploaded sensor patterns, proportional line
+correction, timed centre advance, 90-degree pivot, and lost-line recovery.
+Where both outer sensors see the central T junction, this validation selects
+the agreed Step 2 dead-end branch instead of the uploaded code's random choice.
+
+The surface renderer cancels the world-view y-axis flip for image pixels, so
+the displayed black line is the same image location sampled by the simulated
+surface sensors.
 
 If the line is not visible immediately after the turn, reacquisition uses a
 bounded +/-12 degree in-place scan. It never commands both wheels forwards, so
@@ -31,13 +41,16 @@ Step 3 route selection is outside this Step 2 validation.
 The Processing sketch was compiled and one complete fixed-step run produced:
 
 ```text
-dead-end detected: 390 ms at (127.0, -23.6) mm
-turn started: 790 ms at 90.00 degrees
-turn completed: 4230 ms, 180.01 degrees
+route pivot 1 completed: 3830 ms
+route pivot 2 completed: 8410 ms
+route pivot 3 completed: 12260 ms at (126.8, -44.8) mm
+dead-end detected: 12790 ms at (126.5, -25.3) mm
+turn started: 13190 ms at 90.43 degrees
+turn completed: 16630 ms, 180.01 degrees
 predicted heading error: +0.01 degrees
 turn centre drift: 0.000 mm
-line reacquired: 4240 ms, 10 ms after turn completion
-Step 2 validation complete: 4780 ms after 30.37 mm controlled following
+line reacquired: 16640 ms, 10 ms after turn completion
+Step 2 validation complete: 17450 ms after 30.37 mm controlled following
 ```
 
 These values are deterministic outputs of the current ideal model. They are a

@@ -19,11 +19,10 @@ class Simulator {
   final float minimumZoom = 0.25;
   final float maximumZoom = 4.0;
   final int SANDBOX = 0, LIVE_COMPARISON = 1;
-  // Controlled Step 2 test: begin at the entrance to the central dead-end
-  // branch. This is intentionally not the complete route's S position.
-  final float validationStartX = 127.0;
-  final float validationStartY = -45.0;
-  final float validationStartTheta = PI / 2.0;
+  // Group route S: left endpoint of surface_ter.png, initially facing east.
+  final float validationStartX = -45.0;
+  final float validationStartY = 67.5;
+  final float validationStartTheta = 0.0;
 
   /** @brief Surface-image centre in world coordinates, in mm. */
   final float surfaceOffsetX;
@@ -234,7 +233,14 @@ class Simulator {
       - surfaceImage.width / 2.0;
     float worldY = surfaceOffsetY + surfaceImage.height / 2.0
       - (surfaceCacheY + surfaceCacheHeight / 2.0);
-    image(surfaceViewportCache, worldX, worldY);
+    // The outer world transform flips y so +y points upwards. Cancel that
+    // flip for image pixels themselves; otherwise the displayed map is the
+    // vertical mirror of the map sampled by the surface-sensor model.
+    pushMatrix();
+    translate(worldX, worldY);
+    scale(1, -1);
+    image(surfaceViewportCache, 0, 0);
+    popMatrix();
   }
 
   void drawGhost() {
