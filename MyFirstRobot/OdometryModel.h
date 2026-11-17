@@ -31,8 +31,8 @@ class OdometryModel_c {
     float encoderCountsPerRevolution;
     Pose pose;
 
-    /** @brief Nominal starting values, not measured calibration results. */
-    OdometryModel_c(float wheelRadiusMm = 16.0, float separationMm = 90.0, float countsPerRevolution = 358.3);
+    /** @brief Calibrated group-project geometry and nominal encoder resolution. */
+    OdometryModel_c(float wheelRadiusMm = 16.0, float separationMm = 85.98, float countsPerRevolution = 358.3);
 
     void setLeftWheelRadiusMm( float mm );
     void setRightWheelRadiusMm( float mm );

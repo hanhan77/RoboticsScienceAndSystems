@@ -18,8 +18,8 @@ class Controller_c {
   
   public:
     /** @brief Editable local encoder-to-pose model; inspect odometry.pose.
-     * @note Controller mode resets do not reset this estimate. Use
-     * odometry.reset(...) explicitly to start a new physical trial.
+     * @note A new controller start resets this estimate and establishes a new
+     * encoder baseline on the next successful encoder read.
      */
     OdometryModel_c odometry;
 
@@ -27,6 +27,12 @@ class Controller_c {
     static const unsigned long UPDATE_INTERVAL_MS = 10;
     /** @brief Interval between telemetry records in milliseconds. */
     static const unsigned long TELEMETRY_INTERVAL_MS = 50;
+    /** @brief Calibrated effective wheel radius used by this group model. */
+    static constexpr float ODOMETRY_WHEEL_RADIUS_MM = 16.0f;
+    /** @brief Calibrated effective distance between the wheel contact paths. */
+    static constexpr float ODOMETRY_WHEEL_SEPARATION_MM = 85.98f;
+    /** @brief Encoder counts per complete wheel revolution. */
+    static constexpr float ODOMETRY_COUNTS_PER_REVOLUTION = 358.3f;
     /** @brief Maximum line-search duration before the controller stops. */
     static const unsigned long RECOVERY_TIMEOUT_MS = 5000;
     /** @brief Surface-reading threshold used to decide whether a line is present. */
@@ -44,7 +50,8 @@ class Controller_c {
     Controller_c();
 
     /** @brief Clears signal and mode state, returning the controller to waiting.
-     * @note This does not reset the task timers or the local odometry estimate.
+     * @note This also clears the local pose and encoder baseline. The next
+     * successful encoder read establishes a fresh baseline.
      * It sends no motor command: returning to waiting does not stop the motors.
      * Send robot.setMotorPWM(0, 0) separately and check the command result.
      */
@@ -60,8 +67,9 @@ class Controller_c {
      * @brief Starts the controller or resets it to waiting.
      * @param requested_signal Zero resets to waiting without sending a motor stop;
      * a non-zero value starts line following only if the current signal is zero.
-     * @note The signal remains one after a line-search timeout. Reset to zero
-     * before requesting another start; a repeated non-zero value has no effect.
+     * @note A non-zero start resets odometry before the next motion sample. The
+     * signal remains one after a line-search timeout; reset to zero before a
+     * new start.
      */
     void setSignal(uint8_t requested_signal);
 

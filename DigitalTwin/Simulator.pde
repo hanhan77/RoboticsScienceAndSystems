@@ -82,7 +82,8 @@ class Simulator {
     ellipseMode(RADIUS);
     strokeJoin(ROUND);
     surfaceImage = loadSurfaceImage();
-    robot = new RobotSimulation_c(16.0, 90.00, surfaceImage,
+    // Keep the Digital Twin aligned with the calibrated physical robot.
+    robot = new RobotSimulation_c(16.0, 85.98, surfaceImage,
       surfaceOffsetX, surfaceOffsetY);
     controller = new Controller_c();
     controller.setSignal(1); // Sandbox starts immediately.

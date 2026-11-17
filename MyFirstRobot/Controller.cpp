@@ -8,9 +8,15 @@ constexpr float Controller_c::BASE_PWM;
 constexpr float Controller_c::LINE_FOLLOW_GAIN;
 constexpr float Controller_c::RECOVERY_LEFT_PWM;
 constexpr float Controller_c::RECOVERY_RIGHT_PWM;
+constexpr float Controller_c::ODOMETRY_WHEEL_RADIUS_MM;
+constexpr float Controller_c::ODOMETRY_WHEEL_SEPARATION_MM;
+constexpr float Controller_c::ODOMETRY_COUNTS_PER_REVOLUTION;
 
 Controller_c::Controller_c()
-  : update_timer(UPDATE_INTERVAL_MS),
+  : odometry(ODOMETRY_WHEEL_RADIUS_MM,
+             ODOMETRY_WHEEL_SEPARATION_MM,
+             ODOMETRY_COUNTS_PER_REVOLUTION),
+    update_timer(UPDATE_INTERVAL_MS),
     telemetry_timer(TELEMETRY_INTERVAL_MS) {
   reset();
 }
@@ -19,7 +25,7 @@ void Controller_c::reset() {
   signal = 0;
   mode = WAITING;
   recovery_start_ms = 0;
-
+  odometry.reset();
 }
 
 uint8_t Controller_c::getSignal() const {
@@ -36,6 +42,7 @@ void Controller_c::setSignal(uint8_t requested_signal) {
     signal = 1;
     mode = FOLLOWING_LINE;
     recovery_start_ms = 0;
+    odometry.reset();
   }
 }
 
