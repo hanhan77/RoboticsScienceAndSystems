@@ -12,7 +12,9 @@ scope.
 - [x] Publish labelled 14-column CSV telemetry over Serial and WiFi.
 - [x] Use the same wheel separation in the Digital Twin.
 - [x] Compile the StampC3 sketch after the integration changes.
-- [ ] Upload the firmware and perform a physical telemetry smoke test.
+- [x] Upload the firmware and perform a physical telemetry smoke test.
+- [x] Add a repeatable Digital Twin dead-end, 180-degree turn, and line
+  reacquisition demonstration on `surface_ter.png` (`V` restarts it).
 - [ ] Validate a controlled 180-degree turn with repeated trials.
 - [ ] Validate line reacquisition and subsequent line following.
 - [ ] Compare real and Digital Twin pose, heading, and timing.

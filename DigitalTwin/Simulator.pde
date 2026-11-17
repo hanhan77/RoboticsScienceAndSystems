@@ -19,6 +19,9 @@ class Simulator {
   final float minimumZoom = 0.25;
   final float maximumZoom = 4.0;
   final int SANDBOX = 0, LIVE_COMPARISON = 1;
+  final float validationStartX = 127.0;
+  final float validationStartY = -72.0;
+  final float validationStartTheta = PI / 2.0;
 
   /** @brief Surface-image centre in world coordinates, in mm. */
   final float surfaceOffsetX;
@@ -39,6 +42,8 @@ class Simulator {
   TimeSeriesGraph motorGraph;
   TimeSeriesGraph sensorGraph;
   TimeSeriesGraph encoderGraph;
+  ArrayList<PVector> simulationTrail = new ArrayList<PVector>();
+  long lastTrailSampleMs = -1;
 
   boolean showTelemetry = false;
   boolean trackRobot = false;
@@ -86,7 +91,7 @@ class Simulator {
     robot = new RobotSimulation_c(16.0, 85.98, surfaceImage,
       surfaceOffsetX, surfaceOffsetY);
     controller = new Controller_c();
-    controller.setSignal(1); // Sandbox starts immediately.
+    resetValidationScenario();
     lastSimulationUpdateMs = millis();
 
     motorGraph = new TimeSeriesGraph("Motor PWM", graphWindowMs, true);
@@ -138,6 +143,7 @@ class Simulator {
       updateLiveClock();
       controller.update(robot);
       robot.updatePhysics(simulationUpdateIntervalMs);
+      recordSimulationTrail();
       simulationAccumulatorMs -= simulationUpdateIntervalMs;
       steps++;
     }
@@ -164,6 +170,7 @@ class Simulator {
     translate(-viewCentreX, -viewCentreY);
     imageMode(CENTER);
     drawSurfaceViewportCache();
+    drawSimulationTrail();
     robot.draw();
     if (simulatorMode == LIVE_COMPARISON && ghost.timestampMs >= 0) drawGhost();
 
@@ -246,6 +253,7 @@ class Simulator {
     if (pressedKey == 'g' || pressedKey == 'G') showTelemetry = !showTelemetry;
     if (pressedKey == 't' || pressedKey == 'T') trackRobot = !trackRobot;
     if ((pressedKey == 'm' || pressedKey == 'M') && !liveRunning) toggleMode();
+    if (pressedKey == 'v' || pressedKey == 'V') resetValidationScenario();
     if (pressedKey == '+' || pressedKey == '=') zoom = min(maximumZoom, zoom * 1.2);
     if (pressedKey == '-') zoom = max(minimumZoom, zoom / 1.2);
 
@@ -267,6 +275,41 @@ class Simulator {
     if (simulatorMode == SANDBOX) controller.setSignal(1);
   }
 
+  /** @brief Restarts the fixed surface_ter dead-end validation scenario. */
+  void resetValidationScenario() {
+    simulatorMode = SANDBOX;
+    resetLiveSession();
+    robot.resetForRun(validationStartX, validationStartY,
+      validationStartTheta, 0, 0);
+    controller.startDeadEndValidation(robot);
+    simulationTrail.clear();
+    simulationTrail.add(new PVector(validationStartX, validationStartY));
+    lastTrailSampleMs = robot.getMillis();
+    viewCentreX = surfaceOffsetX;
+    viewCentreY = surfaceOffsetY;
+    zoom = 1.35;
+    trackRobot = false;
+  }
+
+  void recordSimulationTrail() {
+    if (robot.getMillis() - lastTrailSampleMs < 40) return;
+    lastTrailSampleMs = robot.getMillis();
+    simulationTrail.add(new PVector(robot.odometry.pose.x, robot.odometry.pose.y));
+    if (simulationTrail.size() > 2500) simulationTrail.remove(0);
+  }
+
+  void drawSimulationTrail() {
+    if (simulationTrail.size() < 2) return;
+    pushStyle();
+    noFill();
+    stroke(25, 125, 225, 180);
+    strokeWeight(2.0 / zoom);
+    beginShape();
+    for (PVector point : simulationTrail) vertex(point.x, point.y);
+    endShape();
+    popStyle();
+  }
+
   void panBy(float deltaX, float deltaY) {
     trackRobot = false;
     viewCentreX += deltaX;
@@ -282,17 +325,28 @@ class Simulator {
     rectMode(CORNER);
     noStroke();
     fill(255, 255, 255, 205);
-    rect(margin - 6, margin - 6, contentWidth + 12, lineHeight * 4 + 12, 5);
+    rect(margin - 6, margin - 6, contentWidth + 12, lineHeight * 7 + 24, 5);
     fill(30);
     textSize(max(12, 13 * uiScale()));
-    text("Robot pose: " + nf(robot.odometry.pose.x, 0, 1) + ", "
-      + nf(robot.odometry.pose.y, 0, 1) + ", " + nf(robot.odometry.pose.theta, 0, 2),
+    text("Robot pose: x=" + nf(robot.odometry.pose.x, 0, 1)
+      + " mm, y=" + nf(robot.odometry.pose.y, 0, 1)
+      + " mm, heading=" + nf(degrees(robot.odometry.pose.theta), 0, 1) + " deg",
       margin, margin + lineHeight, contentWidth, lineHeight);
-    text("+/-: zoom   Arrows: pan   T: tracking "
+    text("V: restart validation   +/-: zoom   Arrows: pan   T: tracking "
       + (trackRobot ? "on" : "off") + "   G: telemetry   M: mode",
       margin, margin + lineHeight * 2, contentWidth, lineHeight);
-    text(tcpStatus, margin, margin + lineHeight * 3, contentWidth, lineHeight);
-    text(liveStatus(), margin, margin + lineHeight * 4, contentWidth, lineHeight);
+    text("Scenario phase: " + controller.phaseLabel(),
+      margin, margin + lineHeight * 3, contentWidth, lineHeight);
+    text("Predicted turn: " + nf(controller.measuredTurnDegrees(robot), 0, 2)
+      + " deg   error: " + nf(controller.turnErrorDegrees(robot), 0, 2) + " deg",
+      margin, margin + lineHeight * 4, contentWidth, lineHeight);
+    String reacquisition = controller.reacquisitionTimeMs() < 0
+      ? "pending" : controller.reacquisitionTimeMs() + " ms";
+    text("Line reacquisition: " + reacquisition
+      + "   wheel separation: 85.98 mm   map: surface_ter.png",
+      margin, margin + lineHeight * 5, contentWidth, lineHeight);
+    text(tcpStatus, margin, margin + lineHeight * 6, contentWidth, lineHeight);
+    text(liveStatus(), margin, margin + lineHeight * 7, contentWidth, lineHeight);
     popStyle();
   }
 
@@ -396,11 +450,11 @@ class Simulator {
   }
 
   /**
-   * @brief Loads surface.png or creates the supplied A3 circular-line fallback.
+   * @brief Loads the group's surface_ter.png maze map or creates a fallback.
    * @return A 1 pixel/mm surface image positioned using the configured offset.
    */
   PImage loadSurfaceImage() {
-    PImage image = loadImage("surface.png");
+    PImage image = loadImage("surface_ter.png");
     if (image != null && image.width > 0 && image.height > 0) return image;
 
     // A3 landscape is 420 x 297 mm. At 1 px/mm this generated test surface

@@ -16,15 +16,33 @@ class Controller_c {
   final float LINE_FOLLOW_GAIN = 0.01;
   final float RECOVERY_LEFT_PWM = -35.0;
   final float RECOVERY_RIGHT_PWM = 35.0;
-  final int WAITING = 0, FOLLOWING = 1, SEARCHING = 2, STOPPED = 3;
+  final float VALIDATION_TURN_PWM = 35.0;
+  final float VALIDATION_FINE_TURN_PWM = 15.0;
+  final float VALIDATION_TURN_RAD = PI;
+  final int DEAD_END_CONFIRM_MS = 80;
+  final int DEAD_END_STOP_MS = 400;
+  final int WAITING = 0, FOLLOWING = 1, SEARCHING = 2, STOPPED = 3,
+    DEAD_END_STOP = 4, TURNING_180 = 5, REACQUIRING = 6;
   int signal = 0, mode = WAITING;
   long lastUpdateMs = 0, lastTelemetryMs = 0, recoveryStartMs = 0;
+  boolean validationEnabled = false;
+  long deadEndCandidateMs = -1;
+  long deadEndDetectedMs = -1;
+  long turnStartedMs = -1;
+  long turnCompletedMs = -1;
+  long lineReacquiredMs = -1;
+  float turnStartHeading = 0;
+  float turnEndHeading = 0;
 
   /** @brief Returns the controller to its inactive waiting state. */
   void reset() {
     signal = 0;
     mode = WAITING;
     lastUpdateMs = lastTelemetryMs = recoveryStartMs = 0;
+    validationEnabled = false;
+    deadEndCandidateMs = deadEndDetectedMs = turnStartedMs = -1;
+    turnCompletedMs = lineReacquiredMs = -1;
+    turnStartHeading = turnEndHeading = 0;
   }
   /** @return The latched start signal: 0 while waiting, 1 once started. */
   int getSignal() {
@@ -43,7 +61,21 @@ class Controller_c {
       signal = 1;
       mode = FOLLOWING;
       recoveryStartMs = 0;
+      validationEnabled = false;
     }
+  }
+
+  /** @brief Arms the repeatable dead-end, turn, and reacquisition scenario. */
+  void startDeadEndValidation(RobotSimulation_c robot) {
+    reset();
+    signal = 1;
+    mode = FOLLOWING;
+    validationEnabled = true;
+    lastUpdateMs = robot.getMillis();
+    lastTelemetryMs = robot.getMillis();
+    println("# sim_validation_started x_mm=" + nf(robot.odometry.pose.x, 0, 1)
+      + " y_mm=" + nf(robot.odometry.pose.y, 0, 1)
+      + " theta_deg=" + nf(degrees(robot.odometry.pose.theta), 0, 1));
   }
   /**
    * @brief Runs at most one periodic controller update.
@@ -58,7 +90,8 @@ class Controller_c {
     robot.getSurfaceSensors();
     robot.getEncoders();
     robot.getPose();
-    if (signal == 1) runLineFollower(robot, now);
+    if (signal == 1 && validationEnabled) runDeadEndValidation(robot, now);
+    else if (signal == 1) runLineFollower(robot, now);
     else robot.setMotorPWM(0, 0);
     if (now - lastTelemetryMs >= TELEMETRY_INTERVAL_MS) {
       lastTelemetryMs = now;
@@ -69,6 +102,85 @@ class Controller_c {
   boolean lineDetected(RobotSimulation_c robot) {
     if (robot.surface.reading[2] >= LINE_THRESHOLD) return true;
     return false;
+  }
+
+  /** @return True when at least one of the five modelled sensors sees black. */
+  boolean anyLineDetected(RobotSimulation_c robot) {
+    for (int i = 0; i < robot.surface.reading.length; i++) {
+      if (robot.surface.reading[i] >= LINE_THRESHOLD) return true;
+    }
+    return false;
+  }
+
+  /** @brief Runs the fixed Digital Twin validation used for the group demo. */
+  void runDeadEndValidation(RobotSimulation_c robot, long now) {
+    boolean anyDetected = anyLineDetected(robot);
+
+    if (mode == FOLLOWING) {
+      if (anyDetected) {
+        deadEndCandidateMs = -1;
+      } else {
+        if (deadEndCandidateMs < 0) deadEndCandidateMs = now;
+        if (now - deadEndCandidateMs >= DEAD_END_CONFIRM_MS) {
+          deadEndDetectedMs = now;
+          mode = DEAD_END_STOP;
+          robot.setMotorPWM(0, 0);
+          println("# sim_dead_end_detected t_ms=" + now
+            + " x_mm=" + nf(robot.odometry.pose.x, 0, 1)
+            + " y_mm=" + nf(robot.odometry.pose.y, 0, 1));
+          return;
+        }
+      }
+      applyLineFollowingPWM(robot);
+      return;
+    }
+
+    if (mode == DEAD_END_STOP) {
+      robot.setMotorPWM(0, 0);
+      if (now - deadEndDetectedMs >= DEAD_END_STOP_MS) {
+        turnStartHeading = robot.odometry.pose.theta;
+        turnStartedMs = now;
+        mode = TURNING_180;
+        println("# sim_turn_started t_ms=" + now
+          + " theta_deg=" + nf(degrees(turnStartHeading), 0, 2));
+      }
+      return;
+    }
+
+    if (mode == TURNING_180) {
+      float turned = robot.odometry.pose.theta - turnStartHeading;
+      if (turned >= VALIDATION_TURN_RAD) {
+        turnEndHeading = robot.odometry.pose.theta;
+        turnCompletedMs = now;
+        mode = REACQUIRING;
+        robot.setMotorPWM(0, 0);
+        println("# sim_turn_completed t_ms=" + now
+          + " turn_deg=" + nf(measuredTurnDegrees(robot), 0, 2)
+          + " error_deg=" + nf(turnErrorDegrees(robot), 0, 2));
+        return;
+      }
+      float remaining = VALIDATION_TURN_RAD - turned;
+      float turnPwm = remaining < radians(15)
+        ? VALIDATION_FINE_TURN_PWM : VALIDATION_TURN_PWM;
+      robot.setMotorPWM(-turnPwm, turnPwm);
+      return;
+    }
+
+    if (mode == REACQUIRING) {
+      if (anyDetected) {
+        lineReacquiredMs = now;
+        mode = FOLLOWING;
+        validationEnabled = false;
+        applyLineFollowingPWM(robot);
+        println("# sim_line_reacquired t_ms=" + now
+          + " reacquisition_ms=" + reacquisitionTimeMs());
+      } else {
+        robot.setMotorPWM(BASE_PWM * 0.55, BASE_PWM * 0.55);
+      }
+      return;
+    }
+
+    robot.setMotorPWM(0, 0);
   }
   /** @brief Applies following, search, or stopped motor commands. */
   void runLineFollower(RobotSimulation_c robot, long now) {
@@ -94,8 +206,42 @@ class Controller_c {
       return;
     }
     
-    float turn = (robot.surface.reading[1] - robot.surface.reading[3]) * LINE_FOLLOW_GAIN;
+    applyLineFollowingPWM(robot);
+  }
+
+  /** @brief Applies the shared proportional line-following motor command. */
+  void applyLineFollowingPWM(RobotSimulation_c robot) {
+    float turn = (robot.surface.reading[1] - robot.surface.reading[3])
+      * LINE_FOLLOW_GAIN;
     robot.setMotorPWM(BASE_PWM - turn, BASE_PWM + turn);
+  }
+
+  String phaseLabel() {
+    if (!validationEnabled && lineReacquiredMs >= 0)
+      return "line reacquired / following";
+    if (!validationEnabled) return "nominal line following";
+    if (mode == FOLLOWING) return "approaching dead end";
+    if (mode == DEAD_END_STOP) return "dead end detected / stopped";
+    if (mode == TURNING_180) return "turning 180 degrees";
+    if (mode == REACQUIRING) return "reacquiring line";
+    if (mode == STOPPED) return "stopped";
+    return "waiting";
+  }
+
+  float measuredTurnDegrees(RobotSimulation_c robot) {
+    if (turnStartedMs < 0) return 0;
+    float endHeading = turnCompletedMs >= 0
+      ? turnEndHeading : robot.odometry.pose.theta;
+    return degrees(endHeading - turnStartHeading);
+  }
+
+  float turnErrorDegrees(RobotSimulation_c robot) {
+    return measuredTurnDegrees(robot) - 180.0;
+  }
+
+  long reacquisitionTimeMs() {
+    if (turnCompletedMs < 0 || lineReacquiredMs < 0) return -1;
+    return lineReacquiredMs - turnCompletedMs;
   }
   /**
    * @brief Placeholder matching the StampC3 controller's telemetry task.
