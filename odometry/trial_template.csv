@@ -1,0 +1,1 @@
+trial_id,scenario,initial_x_mm,initial_y_mm,initial_theta_deg,speed_profile,turn_command_deg,physical_turn_deg,odom_start_theta_rad,odom_end_theta_rad,odom_delta_theta_deg,odom_end_x_mm,odom_end_y_mm,real_end_x_mm,real_end_y_mm,position_error_mm,line_reacquisition_time_ms,raw_telemetry_file,notes
