@@ -113,13 +113,16 @@ void Controller_c::update(Robot_c &robot, RobotWifiAP_c &server) {
     }
   }
 
-  // While waiting, a button press sets signal to 1 and starts the physical
-  // robot's line follower, even without Processing connected. The transmitted
-  // signal also starts an armed Digital Twin live comparison. This is a start
-  // control, not a start/stop toggle; further presses are ignored while signal is 1.
-  if (signal == 0) {
-    if (robot.isButtonPressed()) {
-      setSignal(1);
+  // While waiting, a button press starts the complete physical validation:
+  // calibrated 180-degree rotation first, then nominal line following so that
+  // line reacquisition is captured in the same telemetry file. This avoids
+  // relying on an interactive character being forwarded through `nc`.
+  if (signal == 0 && robot.isButtonPressed()) {
+    setSignal(1);
+    if (beginValidationTurn(robot)) {
+      sendControllerNote(server, "# validation_turn_started");
+    } else {
+      sendControllerNote(server, "# validation_turn_failed");
     }
   }
 
