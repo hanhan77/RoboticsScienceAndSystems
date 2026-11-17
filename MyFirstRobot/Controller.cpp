@@ -17,7 +17,9 @@ Controller_c::Controller_c()
              ODOMETRY_WHEEL_SEPARATION_MM,
              ODOMETRY_COUNTS_PER_REVOLUTION),
     update_timer(UPDATE_INTERVAL_MS),
-    telemetry_timer(TELEMETRY_INTERVAL_MS) {
+    telemetry_timer(TELEMETRY_INTERVAL_MS),
+    serial_header_sent(false),
+    wifi_header_sent(false) {
   reset();
 }
 
@@ -146,6 +148,24 @@ void Controller_c::runLineFollower(Robot_c &robot, unsigned long now) {
 }
 
 void Controller_c::publishTelemetry(Robot_c &robot, RobotWifiAP_c &server, unsigned long timestamp_ms) {
+  const char* header =
+    "timestamp_ms,x_mm,y_mm,theta_rad,left_pwm,right_pwm,left_count,right_count,"
+    "DN1,DN2,DN3,DN4,DN5,signal";
+
+  if (server.clientConnected()) {
+    if (!wifi_header_sent) {
+      server.sendLine(header);
+      wifi_header_sent = true;
+    }
+  } else {
+    wifi_header_sent = false;
+  }
+
+  if (Serial && !serial_header_sent) {
+    Serial.println(header);
+    serial_header_sent = true;
+  }
+
   server.printf(
     "%lu,%.2f,%.2f,%.5f,%d,%d,%ld,%ld,%u,%u,%u,%u,%u,%u\n",
     timestamp_ms,

@@ -98,6 +98,8 @@ class Controller_c {
     TaskTimer_c update_timer;
     TaskTimer_c telemetry_timer;
     unsigned long recovery_start_ms;
+    bool serial_header_sent;
+    bool wifi_header_sent;
 
     /** @brief Returns whether cached DN3 is at or above LINE_THRESHOLD. */
     bool lineDetected(const Robot_c &robot) const;
@@ -107,7 +109,7 @@ class Controller_c {
 
     /**
      * @brief Sends the current controller and robot snapshot as one CSV record.
-     * @note Controller.cpp writes these 14 columns, in order: timestamp_ms,
+     * @note Controller.cpp writes a header followed by these 14 columns, in order: timestamp_ms,
      * x, y, theta, left_pwm, right_pwm, left_count, right_count,
      * DN1, DN2, DN3, DN4, DN5, signal. These labels are not sent as a header.
      * x and y are in mm and theta is in radians, from the local Euler estimate,
