@@ -48,3 +48,12 @@ reset establishes the absolute-count baseline and does not add motion.
 The first comparison should separate `odometry error` from `Digital Twin
 prediction error`; motor slip, sensor thresholds, controller timing, and line
 reacquisition are not automatically odometry errors.
+
+## Analysis command
+
+After a capture, analyse the complete CSV with:
+
+```bash
+python3 odometry/analyze_telemetry.py odometry/turn_trial_01.csv \\
+  --physical-angle-deg 180
+```
