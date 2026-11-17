@@ -45,6 +45,8 @@ class Controller_c {
     static constexpr float RECOVERY_LEFT_PWM = -35.0f;
     /** @brief Right PWM used during the one-direction line-search rotation. */
     static constexpr float RECOVERY_RIGHT_PWM = 35.0f;
+    /** @brief Fixed angle used by the optional physical odometry validation command. */
+    static constexpr float VALIDATION_TURN_RAD = 3.14159265359f;
 
     /** @brief Creates a controller in its waiting state. */
     Controller_c();
@@ -70,6 +72,8 @@ class Controller_c {
      * @note A non-zero start resets odometry before the next motion sample. The
      * signal remains one after a line-search timeout; reset to zero before a
      * new start.
+     * The optional `r` command starts a calibrated 180-degree turn and then
+     * returns to line following; it is intended for physical validation.
      */
     void setSignal(uint8_t requested_signal);
 
@@ -90,6 +94,7 @@ class Controller_c {
       WAITING,
       FOLLOWING_LINE,
       SEARCHING_FOR_LINE,
+      TURNING_FOR_VALIDATION,
       STOPPED
     };
 
@@ -106,6 +111,8 @@ class Controller_c {
 
     /** @brief Applies the nominal controller behaviour for the current mode. */
     void runLineFollower(Robot_c &robot, unsigned long now);
+    /** @brief Starts one calibrated 180-degree turn validation sequence. */
+    bool beginValidationTurn(Robot_c &robot);
 
     /**
      * @brief Sends the current controller and robot snapshot as one CSV record.

@@ -8,6 +8,7 @@ constexpr float Controller_c::BASE_PWM;
 constexpr float Controller_c::LINE_FOLLOW_GAIN;
 constexpr float Controller_c::RECOVERY_LEFT_PWM;
 constexpr float Controller_c::RECOVERY_RIGHT_PWM;
+constexpr float Controller_c::VALIDATION_TURN_RAD;
 constexpr float Controller_c::ODOMETRY_WHEEL_RADIUS_MM;
 constexpr float Controller_c::ODOMETRY_WHEEL_SEPARATION_MM;
 constexpr float Controller_c::ODOMETRY_COUNTS_PER_REVOLUTION;
@@ -81,6 +82,23 @@ void Controller_c::update(Robot_c &robot, RobotWifiAP_c &server) {
   // Pose estimation from the Pololu 3Pi robot itself.
   robot.getPose();
 
+  // Optional physical validation controls. The same commands work over the
+  // USB serial stream or the active WiFi telemetry connection: `r` performs
+  // one calibrated 180-degree turn, and `x` stops the robot.
+  int command = -1;
+  if (Serial.available() > 0) {
+    command = Serial.read();
+  } else if (server.available() > 0) {
+    command = server.read();
+  }
+  if (command == 'x') {
+    robot.setMotorPWM(0, 0);
+    setSignal(0);
+  } else if (command == 'r') {
+    if (signal == 0) setSignal(1);
+    if (signal == 1) beginValidationTurn(robot);
+  }
+
   // While waiting, a button press sets signal to 1 and starts the physical
   // robot's line follower, even without Processing connected. The transmitted
   // signal also starts an armed Digital Twin live comparison. This is a start
@@ -117,6 +135,20 @@ bool Controller_c::lineDetected(const Robot_c &robot) const {
 }
 
 void Controller_c::runLineFollower(Robot_c &robot, unsigned long now) {
+  if (mode == TURNING_FOR_VALIDATION) {
+    if (!robot.getMotionStatus()) {
+      robot.setMotorPWM(0, 0);
+      mode = STOPPED;
+      return;
+    }
+
+    if (!robot.isMotionHelperRunning()) {
+      robot.setMotorPWM(0, 0);
+      mode = FOLLOWING_LINE;
+    }
+    return;
+  }
+
   bool line_detected = lineDetected(robot);
 
   if (!line_detected && mode == FOLLOWING_LINE) {
@@ -145,6 +177,27 @@ void Controller_c::runLineFollower(Robot_c &robot, unsigned long now) {
   float error = (float)robot.surface.reading[1] - (float)robot.surface.reading[3];
   float turn = error * LINE_FOLLOW_GAIN;
   robot.setMotorPWM(BASE_PWM - turn, BASE_PWM + turn);
+}
+
+bool Controller_c::beginValidationTurn(Robot_c &robot) {
+  if (mode == TURNING_FOR_VALIDATION) return false;
+
+  robot.setMotorPWM(0, 0);
+  if (!robot.setMotionHelperGeometry(
+        ODOMETRY_WHEEL_RADIUS_MM,
+        ODOMETRY_WHEEL_RADIUS_MM,
+        ODOMETRY_WHEEL_SEPARATION_MM)) {
+    mode = STOPPED;
+    return false;
+  }
+
+  if (!robot.startRotateAngle(VALIDATION_TURN_RAD)) {
+    mode = STOPPED;
+    return false;
+  }
+
+  mode = TURNING_FOR_VALIDATION;
+  return true;
 }
 
 void Controller_c::publishTelemetry(Robot_c &robot, RobotWifiAP_c &server, unsigned long timestamp_ms) {
