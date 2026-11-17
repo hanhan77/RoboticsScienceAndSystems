@@ -1,5 +1,12 @@
 #include "Controller.h"
 
+namespace {
+void sendControllerNote(RobotWifiAP_c &server, const char* text) {
+  server.sendLine(text);
+  if (Serial) Serial.println(text);
+}
+}
+
 const unsigned long Controller_c::UPDATE_INTERVAL_MS;
 const unsigned long Controller_c::TELEMETRY_INTERVAL_MS;
 const unsigned long Controller_c::RECOVERY_TIMEOUT_MS;
@@ -94,9 +101,16 @@ void Controller_c::update(Robot_c &robot, RobotWifiAP_c &server) {
   if (command == 'x') {
     robot.setMotorPWM(0, 0);
     setSignal(0);
+    sendControllerNote(server, "# stop_command_received");
   } else if (command == 'r') {
     if (signal == 0) setSignal(1);
-    if (signal == 1) beginValidationTurn(robot);
+    if (signal == 1) {
+      if (beginValidationTurn(robot)) {
+        sendControllerNote(server, "# validation_turn_started");
+      } else {
+        sendControllerNote(server, "# validation_turn_failed");
+      }
+    }
   }
 
   // While waiting, a button press sets signal to 1 and starts the physical
