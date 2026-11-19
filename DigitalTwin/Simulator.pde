@@ -19,10 +19,10 @@ class Simulator {
   final float minimumZoom = 0.25;
   final float maximumZoom = 4.0;
   final int SANDBOX = 0, LIVE_COMPARISON = 1;
-  // Group route S: left endpoint of surface_ter.png, initially facing east.
-  final float validationStartX = -45.0;
-  final float validationStartY = 67.5;
-  final float validationStartTheta = 0.0;
+  // Matched group Step 2 baseline: DN3 starts aligned with the black line.
+  final float validationStartX = 125.0;
+  final float validationStartY = -66.5;
+  final float validationStartTheta = HALF_PI;
 
   /** @brief Surface-image centre in world coordinates, in mm. */
   final float surfaceOffsetX;
@@ -353,7 +353,7 @@ class Simulator {
     String reacquisition = controller.reacquisitionTimeMs() < 0
       ? "pending" : controller.reacquisitionTimeMs() + " ms";
     text("Line reacquisition: " + reacquisition
-      + "   wheel separation: 85.98 mm   map: surface_ter.png",
+      + "   P0: (125,-66.5), 90 deg   PF: (125,-47) mm",
       margin, margin + lineHeight * 5, contentWidth, lineHeight);
     text(tcpStatus, margin, margin + lineHeight * 6, contentWidth, lineHeight);
     text(liveStatus(), margin, margin + lineHeight * 7, contentWidth, lineHeight);

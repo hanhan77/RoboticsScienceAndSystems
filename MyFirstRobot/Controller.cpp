@@ -9,13 +9,21 @@ void sendControllerNote(RobotWifiAP_c &server, const char* text) {
 
 const unsigned long Controller_c::UPDATE_INTERVAL_MS;
 const unsigned long Controller_c::TELEMETRY_INTERVAL_MS;
+const unsigned long Controller_c::DEAD_END_PAUSE_MS;
+const unsigned long Controller_c::WHITE_FORWARD_MS;
 const unsigned long Controller_c::RECOVERY_TIMEOUT_MS;
+const unsigned long Controller_c::TURN_TIMEOUT_MS;
+const unsigned long Controller_c::VALIDATION_TIMEOUT_MS;
 const uint16_t Controller_c::LINE_THRESHOLD;
 constexpr float Controller_c::BASE_PWM;
 constexpr float Controller_c::LINE_FOLLOW_GAIN;
-constexpr float Controller_c::RECOVERY_LEFT_PWM;
-constexpr float Controller_c::RECOVERY_RIGHT_PWM;
-constexpr float Controller_c::VALIDATION_TURN_RAD;
+constexpr float Controller_c::U_TURN_PWM;
+constexpr float Controller_c::U_TURN_RAD;
+constexpr float Controller_c::START_X_MM;
+constexpr float Controller_c::START_Y_MM;
+constexpr float Controller_c::START_THETA_RAD;
+constexpr float Controller_c::FINAL_X_MM;
+constexpr float Controller_c::FINAL_Y_MM;
 constexpr float Controller_c::ODOMETRY_WHEEL_RADIUS_MM;
 constexpr float Controller_c::ODOMETRY_WHEEL_SEPARATION_MM;
 constexpr float Controller_c::ODOMETRY_COUNTS_PER_REVOLUTION;
@@ -35,6 +43,24 @@ void Controller_c::reset() {
   signal = 0;
   mode = WAITING;
   recovery_start_ms = 0;
+  white_start_ms = 0;
+  validation_start_ms = 0;
+  dead_end_detected_ms = 0;
+  turn_start_ms = 0;
+  turn_completed_ms = 0;
+  line_reacquired_ms = 0;
+  white_timer_active = false;
+  returning_from_dead_end = false;
+  first_right_junction_seen = false;
+  first_right_junction_passed = false;
+  line_reacquisition_pending = false;
+  last_turn = -1.0f;
+  turn_start_heading = 0.0f;
+  turn_start_x = 0.0f;
+  turn_start_y = 0.0f;
+  turn_end_heading = 0.0f;
+  turn_end_x = 0.0f;
+  turn_end_y = 0.0f;
   odometry.reset();
 }
 
@@ -52,175 +78,292 @@ void Controller_c::setSignal(uint8_t requested_signal) {
     signal = 1;
     mode = FOLLOWING_LINE;
     recovery_start_ms = 0;
-    odometry.reset();
+    white_timer_active = false;
+    returning_from_dead_end = false;
+    first_right_junction_seen = false;
+    first_right_junction_passed = false;
+    line_reacquisition_pending = false;
+    last_turn = -1.0f;
+    validation_start_ms = millis();
+    odometry.reset(START_X_MM, START_Y_MM, START_THETA_RAD);
   }
 }
 
 void Controller_c::update(Robot_c &robot, RobotWifiAP_c &server) {
-
-  // Get the current count of milliseconds since the StampC3 was powered on.
   unsigned long now = robot.getMillis();
-
-  // Check if our TaskTimer_c for the general controller update indicates
-  // that it is the correct time to operate.  Note, we give the TaskTimer_c
-  // the current count in milliseconds.
-  // We do this because we don't want to query the robot faster than at 10ms
-  // intervals.
-  if (!update_timer.isReady(now)) {
-
-    // TaskTimer_c says it is not ready, so we simply end this call to
-    // the controller here by calling return.
-    return;
-  }
-
-  // The TaskTimer_c was ready, so we now reset the TaskTimer_c so it
-  // begins counting again.  We now run the remaining controller code.
+  if (!update_timer.isReady(now)) return;
   update_timer.resetTimer(now);
 
-  // Ask the robot for latest information on surface reflectance sensors.
   robot.getSurfaceSensors();
-
-  // Ask the robot for the latest encoder information, and then use this
-  // to update the odometry on board the StampC3 (see OdometryModel.h).
   if (robot.getEncoders()) {
     odometry.update(robot.getLeftEncoderCount(), robot.getRightEncoderCount());
   }
-
-  // Pose estimation from the Pololu 3Pi robot itself.
   robot.getPose();
 
-  // Optional physical validation controls. The same commands work over the
-  // USB serial stream or the active WiFi telemetry connection: `r` performs
-  // one calibrated 180-degree turn, and `x` stops the robot.
   int command = -1;
-  if (Serial.available() > 0) {
-    command = Serial.read();
-  } else if (server.available() > 0) {
-    command = server.read();
-  }
+  if (Serial.available() > 0) command = Serial.read();
+  else if (server.available() > 0) command = server.read();
+
   if (command == 'x') {
     robot.setMotorPWM(0, 0);
     setSignal(0);
     sendControllerNote(server, "# stop_command_received");
+  } else if (command == 'a') {
+    startAutomaticValidation(robot, server, now);
   } else if (command == 'r') {
-    if (signal == 0) setSignal(1);
-    if (signal == 1) {
-      if (beginValidationTurn(robot)) {
-        sendControllerNote(server, "# validation_turn_started");
-      } else {
-        sendControllerNote(server, "# validation_turn_failed");
-      }
+    if (signal == 0) {
+      setSignal(1);
+      odometry.update(robot.getLeftEncoderCount(), robot.getRightEncoderCount());
     }
+    beginValidationTurn(robot, server, now, "diagnostic_turn_started");
   }
 
-  // While waiting, a button press starts the complete physical validation:
-  // calibrated 180-degree rotation first, then nominal line following so that
-  // line reacquisition is captured in the same telemetry file. This avoids
-  // relying on an interactive character being forwarded through `nc`.
+  // A button press starts the complete automatic experiment, not an immediate
+  // turn. Holding the button cannot restart a run while signal remains one.
   if (signal == 0 && robot.isButtonPressed()) {
-    setSignal(1);
-    if (beginValidationTurn(robot)) {
-      sendControllerNote(server, "# validation_turn_started");
-    } else {
-      sendControllerNote(server, "# validation_turn_failed");
-    }
+    startAutomaticValidation(robot, server, now);
   }
 
-  // The user has started the demonstration, so we run the line following
-  // controller code.
-  if (signal == 1) {
-    runLineFollower(robot, now);
+  if (signal == 1) runValidation(robot, server, now);
 
-  }
-
-  // Use another TaskTimer_c to limit how often we transmit telemetry data
-  // on WiFi and Serial.
   if (telemetry_timer.isReady(now)) {
     telemetry_timer.resetTimer(now);
     publishTelemetry(robot, server, now);
-
   }
 }
 
 bool Controller_c::lineDetected(const Robot_c &robot) const {
-  // Note: only using the central sensor to detect a line.
-  if (robot.surface.reading[2] >= LINE_THRESHOLD) {
-    return true;
+  for (uint8_t index = 0; index < 5; index++) {
+    if (robot.surface.reading[index] >= LINE_THRESHOLD) return true;
   }
-
   return false;
 }
 
-void Controller_c::runLineFollower(Robot_c &robot, unsigned long now) {
-  if (mode == TURNING_FOR_VALIDATION) {
-    if (!robot.getMotionStatus()) {
-      robot.setMotorPWM(0, 0);
-      mode = STOPPED;
-      return;
-    }
+bool Controller_c::deadEndPatternDetected(const Robot_c &robot) const {
+  return robot.surface.reading[0] >= LINE_THRESHOLD
+    && robot.surface.reading[1] < LINE_THRESHOLD
+    && robot.surface.reading[2] < LINE_THRESHOLD
+    && robot.surface.reading[3] < LINE_THRESHOLD
+    && robot.surface.reading[4] >= LINE_THRESHOLD;
+}
 
-    if (!robot.isMotionHelperRunning()) {
+bool Controller_c::startAutomaticValidation(Robot_c &robot,
+    RobotWifiAP_c &server, unsigned long now) {
+  if (signal != 0) return false;
+
+  setSignal(1);
+  validation_start_ms = now;
+  // Establish the current absolute encoder counts as the P0 baseline before
+  // the first motor command, avoiding loss of the first control interval.
+  odometry.update(robot.getLeftEncoderCount(), robot.getRightEncoderCount());
+  publishEvent(server, "validation_started", now);
+
+  char note[192];
+  snprintf(note, sizeof(note),
+    "# validation_parameters base_pwm=%.0f stop_ms=%lu turn_pwm=%.0f "
+    "threshold=%u start_x_mm=%.1f start_y_mm=%.1f start_theta_deg=90.0",
+    BASE_PWM, DEAD_END_PAUSE_MS, U_TURN_PWM, LINE_THRESHOLD,
+    START_X_MM, START_Y_MM);
+  sendControllerNote(server, note);
+  return true;
+}
+
+bool Controller_c::beginValidationTurn(Robot_c &robot,
+    RobotWifiAP_c &server, unsigned long now, const char* event_name) {
+  if (mode == TURNING_180) return false;
+
+  robot.setMotorPWM(0, 0);
+  turn_start_heading = odometry.pose.theta;
+  turn_start_x = odometry.pose.x;
+  turn_start_y = odometry.pose.y;
+  turn_start_ms = now;
+  mode = TURNING_180;
+  publishEvent(server, event_name, now);
+  return true;
+}
+
+void Controller_c::runValidation(Robot_c &robot, RobotWifiAP_c &server,
+    unsigned long now) {
+  if (mode == STOPPED || mode == VALIDATION_COMPLETE) {
+    robot.setMotorPWM(0, 0);
+    return;
+  }
+
+  if (now - validation_start_ms >= VALIDATION_TIMEOUT_MS) {
+    stopWithEvent(robot, server, "validation_timeout", now);
+    return;
+  }
+
+  if (mode == DEAD_END_STOP) {
+    robot.setMotorPWM(0, 0);
+    if (now - dead_end_detected_ms >= DEAD_END_PAUSE_MS) {
+      beginValidationTurn(robot, server, now, "turn_started");
+    }
+    return;
+  }
+
+  if (mode == TURNING_180) {
+    float turned = odometry.pose.theta - turn_start_heading;
+    if (turned >= U_TURN_RAD) {
       robot.setMotorPWM(0, 0);
+      turn_end_heading = odometry.pose.theta;
+      turn_end_x = odometry.pose.x;
+      turn_end_y = odometry.pose.y;
+      turn_completed_ms = now;
+      returning_from_dead_end = true;
+      line_reacquisition_pending = true;
+      white_timer_active = false;
       mode = FOLLOWING_LINE;
+      publishEvent(server, "turn_completed", now);
+
+      float turn_degrees = turned * RAD_TO_DEG;
+      float drift_x = turn_end_x - turn_start_x;
+      float drift_y = turn_end_y - turn_start_y;
+      char note[160];
+      snprintf(note, sizeof(note),
+        "# turn_result turn_deg=%.2f heading_error_deg=%.2f "
+        "centre_drift_mm=%.3f",
+        turn_degrees, turn_degrees - 180.0f,
+        sqrtf(drift_x * drift_x + drift_y * drift_y));
+      sendControllerNote(server, note);
+    } else if (now - turn_start_ms >= TURN_TIMEOUT_MS) {
+      stopWithEvent(robot, server, "turn_timeout", now);
+    } else {
+      robot.setMotorPWM(-U_TURN_PWM, U_TURN_PWM);
     }
     return;
   }
 
   bool line_detected = lineDetected(robot);
+  bool centre_black = robot.surface.reading[2] >= LINE_THRESHOLD;
+  bool right_black = robot.surface.reading[4] >= LINE_THRESHOLD;
+
+  if (mode == FOLLOWING_LINE && !returning_from_dead_end
+      && deadEndPatternDetected(robot)) {
+    dead_end_detected_ms = now;
+    mode = DEAD_END_STOP;
+    robot.setMotorPWM(0, 0);
+    publishEvent(server, "dead_end_detected", now);
+    return;
+  }
+
+  if (returning_from_dead_end && mode == FOLLOWING_LINE) {
+    if (line_reacquisition_pending && line_detected) {
+      line_reacquisition_pending = false;
+      line_reacquired_ms = now;
+      publishEvent(server, "line_reacquired", now);
+    }
+
+    if (!first_right_junction_seen && right_black && centre_black) {
+      first_right_junction_seen = true;
+      publishEvent(server, "first_right_junction_detected", now);
+    }
+
+    if (first_right_junction_seen && !first_right_junction_passed
+        && !right_black) {
+      first_right_junction_passed = true;
+      publishEvent(server, "first_right_junction_passed", now);
+    }
+
+    if (first_right_junction_passed && odometry.pose.y <= FINAL_Y_MM) {
+      robot.setMotorPWM(0, 0);
+      mode = VALIDATION_COMPLETE;
+      publishEvent(server, "validation_completed", now);
+
+      float turn_degrees = (turn_end_heading - turn_start_heading) * RAD_TO_DEG;
+      float drift_x = turn_end_x - turn_start_x;
+      float drift_y = turn_end_y - turn_start_y;
+      float final_dx = odometry.pose.x - FINAL_X_MM;
+      float final_dy = odometry.pose.y - FINAL_Y_MM;
+      char note[224];
+      snprintf(note, sizeof(note),
+        "# validation_result elapsed_ms=%lu turn_deg=%.2f "
+        "heading_error_deg=%.2f centre_drift_mm=%.3f "
+        "reacquisition_ms=%lu final_x_mm=%.2f final_y_mm=%.2f "
+        "pf_error_mm=%.2f",
+        now - validation_start_ms, turn_degrees, turn_degrees - 180.0f,
+        sqrtf(drift_x * drift_x + drift_y * drift_y),
+        line_reacquired_ms - turn_completed_ms,
+        odometry.pose.x, odometry.pose.y,
+        sqrtf(final_dx * final_dx + final_dy * final_dy));
+      sendControllerNote(server, note);
+      return;
+    }
+
+    if (first_right_junction_seen && !first_right_junction_passed) {
+      robot.setMotorPWM(BASE_PWM, BASE_PWM);
+      return;
+    }
+  }
+
+  runMatchedLineFollower(robot, server, now, line_detected);
+}
+
+void Controller_c::runMatchedLineFollower(Robot_c &robot,
+    RobotWifiAP_c &server, unsigned long now, bool line_detected) {
+  if (line_detected) white_timer_active = false;
 
   if (!line_detected && mode == FOLLOWING_LINE) {
+    if (!white_timer_active) {
+      white_timer_active = true;
+      white_start_ms = now;
+    }
+    if (now - white_start_ms < WHITE_FORWARD_MS) {
+      robot.setMotorPWM(BASE_PWM, BASE_PWM);
+      return;
+    }
+    white_timer_active = false;
     mode = SEARCHING_FOR_LINE;
     recovery_start_ms = now;
   }
 
-  if (mode == SEARCHING_FOR_LINE) {
-    if (line_detected) {
-      mode = FOLLOWING_LINE;
-    } else if (now - recovery_start_ms >= RECOVERY_TIMEOUT_MS) {
-      mode = STOPPED;
-    }
+  if (mode == SEARCHING_FOR_LINE && line_detected) {
+    mode = FOLLOWING_LINE;
   }
-
-  if (mode == STOPPED) {
-    robot.setMotorPWM(0, 0);
+  if (mode == SEARCHING_FOR_LINE
+      && now - recovery_start_ms >= RECOVERY_TIMEOUT_MS) {
+    stopWithEvent(robot, server, "line_recovery_failed", now);
+    return;
+  }
+  if (mode == SEARCHING_FOR_LINE) {
+    if (last_turn < 0.0f) robot.setMotorPWM(U_TURN_PWM, -U_TURN_PWM);
+    else robot.setMotorPWM(-U_TURN_PWM, U_TURN_PWM);
     return;
   }
 
-  if (mode == SEARCHING_FOR_LINE) {
-    robot.setMotorPWM(RECOVERY_LEFT_PWM, RECOVERY_RIGHT_PWM);
-    return;
-  }
+  applyLineFollowingPWM(robot);
+}
 
-  float error = (float)robot.surface.reading[1] - (float)robot.surface.reading[3];
+void Controller_c::applyLineFollowingPWM(Robot_c &robot) {
+  float error = (float)robot.surface.reading[1]
+    - (float)robot.surface.reading[3];
   float turn = error * LINE_FOLLOW_GAIN;
+  if (fabsf(turn) > 0.1f) last_turn = turn;
   robot.setMotorPWM(BASE_PWM - turn, BASE_PWM + turn);
 }
 
-bool Controller_c::beginValidationTurn(Robot_c &robot) {
-  if (mode == TURNING_FOR_VALIDATION) return false;
-
+void Controller_c::stopWithEvent(Robot_c &robot, RobotWifiAP_c &server,
+    const char* event_name, unsigned long now) {
   robot.setMotorPWM(0, 0);
-  if (!robot.setMotionHelperGeometry(
-        ODOMETRY_WHEEL_RADIUS_MM,
-        ODOMETRY_WHEEL_RADIUS_MM,
-        ODOMETRY_WHEEL_SEPARATION_MM)) {
-    mode = STOPPED;
-    return false;
-  }
-
-  if (!robot.startRotateAngle(VALIDATION_TURN_RAD)) {
-    mode = STOPPED;
-    return false;
-  }
-
-  mode = TURNING_FOR_VALIDATION;
-  return true;
+  mode = STOPPED;
+  publishEvent(server, event_name, now);
 }
 
-void Controller_c::publishTelemetry(Robot_c &robot, RobotWifiAP_c &server, unsigned long timestamp_ms) {
+void Controller_c::publishEvent(RobotWifiAP_c &server,
+    const char* event_name, unsigned long now) {
+  char note[192];
+  snprintf(note, sizeof(note),
+    "# %s t_ms=%lu x_mm=%.2f y_mm=%.2f theta_deg=%.2f mode=%u",
+    event_name, now, odometry.pose.x, odometry.pose.y,
+    odometry.pose.theta * RAD_TO_DEG, (unsigned int)mode);
+  sendControllerNote(server, note);
+}
+
+void Controller_c::publishTelemetry(Robot_c &robot, RobotWifiAP_c &server,
+    unsigned long timestamp_ms) {
   const char* header =
     "timestamp_ms,x_mm,y_mm,theta_rad,left_pwm,right_pwm,left_count,right_count,"
-    "DN1,DN2,DN3,DN4,DN5,signal";
+    "DN1,DN2,DN3,DN4,DN5,signal,mode,returning";
 
   if (server.clientConnected()) {
     if (!wifi_header_sent) {
@@ -237,39 +380,24 @@ void Controller_c::publishTelemetry(Robot_c &robot, RobotWifiAP_c &server, unsig
   }
 
   server.printf(
-    "%lu,%.2f,%.2f,%.5f,%d,%d,%ld,%ld,%u,%u,%u,%u,%u,%u\n",
-    timestamp_ms,
-    odometry.pose.x,
-    odometry.pose.y,
-    odometry.pose.theta,
-    robot.getLeftMotorPWM(),
-    robot.getRightMotorPWM(),
-    (long)robot.getLeftEncoderCount(),
-    (long)robot.getRightEncoderCount(),
-    robot.surface.reading[0],
-    robot.surface.reading[1],
-    robot.surface.reading[2],
-    robot.surface.reading[3],
-    robot.surface.reading[4],
-    signal
-  );
-  if ( Serial ) { // If serial is connected
+    "%lu,%.2f,%.2f,%.5f,%d,%d,%ld,%ld,%u,%u,%u,%u,%u,%u,%u,%u\n",
+    timestamp_ms, odometry.pose.x, odometry.pose.y, odometry.pose.theta,
+    robot.getLeftMotorPWM(), robot.getRightMotorPWM(),
+    (long)robot.getLeftEncoderCount(), (long)robot.getRightEncoderCount(),
+    robot.surface.reading[0], robot.surface.reading[1],
+    robot.surface.reading[2], robot.surface.reading[3],
+    robot.surface.reading[4], signal, (unsigned int)mode,
+    returning_from_dead_end ? 1U : 0U);
+
+  if (Serial) {
     Serial.printf(
-      "%lu,%.2f,%.2f,%.5f,%d,%d,%ld,%ld,%u,%u,%u,%u,%u,%u\n",
-      timestamp_ms,
-      odometry.pose.x,
-      odometry.pose.y,
-      odometry.pose.theta,
-      robot.getLeftMotorPWM(),
-      robot.getRightMotorPWM(),
-      (long)robot.getLeftEncoderCount(),
-      (long)robot.getRightEncoderCount(),
-      robot.surface.reading[0],
-      robot.surface.reading[1],
-      robot.surface.reading[2],
-      robot.surface.reading[3],
-      robot.surface.reading[4],
-      signal
-    );
+      "%lu,%.2f,%.2f,%.5f,%d,%d,%ld,%ld,%u,%u,%u,%u,%u,%u,%u,%u\n",
+      timestamp_ms, odometry.pose.x, odometry.pose.y, odometry.pose.theta,
+      robot.getLeftMotorPWM(), robot.getRightMotorPWM(),
+      (long)robot.getLeftEncoderCount(), (long)robot.getRightEncoderCount(),
+      robot.surface.reading[0], robot.surface.reading[1],
+      robot.surface.reading[2], robot.surface.reading[3],
+      robot.surface.reading[4], signal, (unsigned int)mode,
+      returning_from_dead_end ? 1U : 0U);
   }
 }
