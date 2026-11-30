@@ -22,6 +22,7 @@ Controller_c controller;
 void setup() {
 
   Serial.begin(115200);
+  Serial.println("# stampc3_booting");
   server.begin();
 
   robot.initialise();
@@ -34,6 +35,8 @@ void setup() {
     Serial.println("Warning: LSM6DS33 IMU was not detected.");
     robot.setLED( 90, 50, 0, 100 ); // orange warning
   }
+
+  Serial.println("# firmware_ready waiting_for_button");
 
 }
 

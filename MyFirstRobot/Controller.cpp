@@ -3,7 +3,7 @@
 namespace {
 void sendControllerNote(RobotWifiAP_c &server, const char* text) {
   server.sendLine(text);
-  if (Serial) Serial.println(text);
+  Serial.println(text);
 }
 }
 
@@ -11,19 +11,27 @@ const unsigned long Controller_c::UPDATE_INTERVAL_MS;
 const unsigned long Controller_c::TELEMETRY_INTERVAL_MS;
 const unsigned long Controller_c::DEAD_END_PAUSE_MS;
 const unsigned long Controller_c::WHITE_FORWARD_MS;
+const unsigned long Controller_c::LINE_REACQUIRE_CONFIRM_MS;
 const unsigned long Controller_c::RECOVERY_TIMEOUT_MS;
+const uint8_t Controller_c::MAX_RECOVERY_ATTEMPTS;
 const unsigned long Controller_c::TURN_TIMEOUT_MS;
 const unsigned long Controller_c::VALIDATION_TIMEOUT_MS;
 const uint16_t Controller_c::LINE_THRESHOLD;
 constexpr float Controller_c::BASE_PWM;
-constexpr float Controller_c::LINE_FOLLOW_GAIN;
+constexpr float Controller_c::LINE_POSITION_GAIN;
+constexpr float Controller_c::LINE_FOLLOW_MAX_CORRECTION;
 constexpr float Controller_c::U_TURN_PWM;
+constexpr float Controller_c::U_TURN_BALANCE_KP;
+constexpr float Controller_c::U_TURN_MAX_CORRECTION;
 constexpr float Controller_c::U_TURN_RAD;
 constexpr float Controller_c::START_X_MM;
 constexpr float Controller_c::START_Y_MM;
 constexpr float Controller_c::START_THETA_RAD;
 constexpr float Controller_c::FINAL_X_MM;
 constexpr float Controller_c::FINAL_Y_MM;
+constexpr float Controller_c::FINAL_X_TOLERANCE_MM;
+constexpr float Controller_c::FINAL_HEADING_RAD;
+constexpr float Controller_c::FINAL_HEADING_TOLERANCE_RAD;
 constexpr float Controller_c::ODOMETRY_WHEEL_RADIUS_MM;
 constexpr float Controller_c::ODOMETRY_WHEEL_SEPARATION_MM;
 constexpr float Controller_c::ODOMETRY_COUNTS_PER_REVOLUTION;
@@ -49,11 +57,13 @@ void Controller_c::reset() {
   turn_start_ms = 0;
   turn_completed_ms = 0;
   line_reacquired_ms = 0;
+  line_reacquire_candidate_ms = 0;
   white_timer_active = false;
   returning_from_dead_end = false;
   first_right_junction_seen = false;
   first_right_junction_passed = false;
   line_reacquisition_pending = false;
+  diagnostic_turn_only = false;
   last_turn = -1.0f;
   turn_start_heading = 0.0f;
   turn_start_x = 0.0f;
@@ -61,6 +71,9 @@ void Controller_c::reset() {
   turn_end_heading = 0.0f;
   turn_end_x = 0.0f;
   turn_end_y = 0.0f;
+  turn_start_left_count = 0;
+  turn_start_right_count = 0;
+  recovery_attempts = 0;
   odometry.reset();
 }
 
@@ -83,7 +96,10 @@ void Controller_c::setSignal(uint8_t requested_signal) {
     first_right_junction_seen = false;
     first_right_junction_passed = false;
     line_reacquisition_pending = false;
+    diagnostic_turn_only = false;
+    line_reacquire_candidate_ms = 0;
     last_turn = -1.0f;
+    recovery_attempts = 0;
     validation_start_ms = millis();
     odometry.reset(START_X_MM, START_Y_MM, START_THETA_RAD);
   }
@@ -115,6 +131,7 @@ void Controller_c::update(Robot_c &robot, RobotWifiAP_c &server) {
       setSignal(1);
       odometry.update(robot.getLeftEncoderCount(), robot.getRightEncoderCount());
     }
+    diagnostic_turn_only = true;
     beginValidationTurn(robot, server, now, "diagnostic_turn_started");
   }
 
@@ -139,6 +156,10 @@ bool Controller_c::lineDetected(const Robot_c &robot) const {
   return false;
 }
 
+bool Controller_c::centreLineDetected(const Robot_c &robot) const {
+  return robot.surface.reading[2] >= LINE_THRESHOLD;
+}
+
 bool Controller_c::deadEndPatternDetected(const Robot_c &robot) const {
   return robot.surface.reading[0] >= LINE_THRESHOLD
     && robot.surface.reading[1] < LINE_THRESHOLD
@@ -147,11 +168,16 @@ bool Controller_c::deadEndPatternDetected(const Robot_c &robot) const {
     && robot.surface.reading[4] >= LINE_THRESHOLD;
 }
 
+float Controller_c::wrappedHeadingError(float heading, float target) const {
+  return atan2f(sinf(heading - target), cosf(heading - target));
+}
+
 bool Controller_c::startAutomaticValidation(Robot_c &robot,
     RobotWifiAP_c &server, unsigned long now) {
   if (signal != 0) return false;
 
   setSignal(1);
+  diagnostic_turn_only = false;
   validation_start_ms = now;
   // Establish the current absolute encoder counts as the P0 baseline before
   // the first motor command, avoiding loss of the first control interval.
@@ -176,6 +202,8 @@ bool Controller_c::beginValidationTurn(Robot_c &robot,
   turn_start_heading = odometry.pose.theta;
   turn_start_x = odometry.pose.x;
   turn_start_y = odometry.pose.y;
+  turn_start_left_count = robot.getLeftEncoderCount();
+  turn_start_right_count = robot.getRightEncoderCount();
   turn_start_ms = now;
   mode = TURNING_180;
   publishEvent(server, event_name, now);
@@ -210,11 +238,6 @@ void Controller_c::runValidation(Robot_c &robot, RobotWifiAP_c &server,
       turn_end_x = odometry.pose.x;
       turn_end_y = odometry.pose.y;
       turn_completed_ms = now;
-      returning_from_dead_end = true;
-      line_reacquisition_pending = true;
-      white_timer_active = false;
-      mode = FOLLOWING_LINE;
-      publishEvent(server, "turn_completed", now);
 
       float turn_degrees = turned * RAD_TO_DEG;
       float drift_x = turn_end_x - turn_start_x;
@@ -226,10 +249,31 @@ void Controller_c::runValidation(Robot_c &robot, RobotWifiAP_c &server,
         turn_degrees, turn_degrees - 180.0f,
         sqrtf(drift_x * drift_x + drift_y * drift_y));
       sendControllerNote(server, note);
+
+      if (diagnostic_turn_only) {
+        mode = STOPPED;
+        publishEvent(server, "diagnostic_turn_completed", now);
+        return;
+      }
+
+      returning_from_dead_end = true;
+      line_reacquisition_pending = true;
+      line_reacquire_candidate_ms = 0;
+      white_timer_active = false;
+      mode = FOLLOWING_LINE;
+      publishEvent(server, "turn_completed", now);
     } else if (now - turn_start_ms >= TURN_TIMEOUT_MS) {
       stopWithEvent(robot, server, "turn_timeout", now);
     } else {
-      robot.setMotorPWM(-U_TURN_PWM, U_TURN_PWM);
+      float left_progress = fabsf((float)(robot.getLeftEncoderCount()
+        - turn_start_left_count));
+      float right_progress = fabsf((float)(robot.getRightEncoderCount()
+        - turn_start_right_count));
+      float balance_correction = constrain(
+        (right_progress - left_progress) * U_TURN_BALANCE_KP,
+        -U_TURN_MAX_CORRECTION, U_TURN_MAX_CORRECTION);
+      robot.setMotorPWM(-(U_TURN_PWM + balance_correction),
+        U_TURN_PWM - balance_correction);
     }
     return;
   }
@@ -248,13 +292,23 @@ void Controller_c::runValidation(Robot_c &robot, RobotWifiAP_c &server,
   }
 
   if (returning_from_dead_end && mode == FOLLOWING_LINE) {
-    if (line_reacquisition_pending && line_detected) {
-      line_reacquisition_pending = false;
-      line_reacquired_ms = now;
-      publishEvent(server, "line_reacquired", now);
+    if (line_reacquisition_pending) {
+      if (centreLineDetected(robot)) {
+        if (line_reacquire_candidate_ms == 0) {
+          line_reacquire_candidate_ms = now;
+        }
+        if (now - line_reacquire_candidate_ms >= LINE_REACQUIRE_CONFIRM_MS) {
+          line_reacquisition_pending = false;
+          line_reacquired_ms = now;
+          publishEvent(server, "line_reacquired", now);
+        }
+      } else {
+        line_reacquire_candidate_ms = 0;
+      }
     }
 
-    if (!first_right_junction_seen && right_black && centre_black) {
+    if (!line_reacquisition_pending && !first_right_junction_seen
+        && right_black && centre_black) {
       first_right_junction_seen = true;
       publishEvent(server, "first_right_junction_detected", now);
     }
@@ -266,6 +320,20 @@ void Controller_c::runValidation(Robot_c &robot, RobotWifiAP_c &server,
     }
 
     if (first_right_junction_passed && odometry.pose.y <= FINAL_Y_MM) {
+      float final_x_error = fabsf(odometry.pose.x - FINAL_X_MM);
+      float final_heading_error = fabsf(wrappedHeadingError(
+        odometry.pose.theta, FINAL_HEADING_RAD));
+      if (final_x_error > FINAL_X_TOLERANCE_MM
+          || final_heading_error > FINAL_HEADING_TOLERANCE_RAD) {
+        char note[192];
+        snprintf(note, sizeof(note),
+          "# pf_gate_rejected x_error_mm=%.2f heading_error_deg=%.2f",
+          final_x_error, final_heading_error * RAD_TO_DEG);
+        sendControllerNote(server, note);
+        stopWithEvent(robot, server, "pf_gate_failed", now);
+        return;
+      }
+
       robot.setMotorPWM(0, 0);
       mode = VALIDATION_COMPLETE;
       publishEvent(server, "validation_completed", now);
@@ -315,6 +383,12 @@ void Controller_c::runMatchedLineFollower(Robot_c &robot,
     white_timer_active = false;
     mode = SEARCHING_FOR_LINE;
     recovery_start_ms = now;
+    recovery_attempts++;
+    publishEvent(server, "line_search_started", now);
+    if (recovery_attempts > MAX_RECOVERY_ATTEMPTS) {
+      stopWithEvent(robot, server, "line_recovery_limit", now);
+      return;
+    }
   }
 
   if (mode == SEARCHING_FOR_LINE && line_detected) {
@@ -335,9 +409,22 @@ void Controller_c::runMatchedLineFollower(Robot_c &robot,
 }
 
 void Controller_c::applyLineFollowingPWM(Robot_c &robot) {
-  float error = (float)robot.surface.reading[1]
-    - (float)robot.surface.reading[3];
-  float turn = error * LINE_FOLLOW_GAIN;
+  static const float sensor_weight[5] = {2.0f, 1.0f, 0.0f, -1.0f, -2.0f};
+  float weighted_position = 0.0f;
+  float total_strength = 0.0f;
+  for (uint8_t index = 0; index < 5; index++) {
+    float strength = max(0.0f,
+      (float)robot.surface.reading[index] - (float)LINE_THRESHOLD);
+    weighted_position += sensor_weight[index] * strength;
+    total_strength += strength;
+  }
+
+  float turn = 0.0f;
+  if (total_strength > 0.0f) {
+    turn = weighted_position / total_strength * LINE_POSITION_GAIN;
+  }
+  turn = constrain(turn, -LINE_FOLLOW_MAX_CORRECTION,
+    LINE_FOLLOW_MAX_CORRECTION);
   if (fabsf(turn) > 0.1f) last_turn = turn;
   robot.setMotorPWM(BASE_PWM - turn, BASE_PWM + turn);
 }
@@ -374,7 +461,7 @@ void Controller_c::publishTelemetry(Robot_c &robot, RobotWifiAP_c &server,
     wifi_header_sent = false;
   }
 
-  if (Serial && !serial_header_sent) {
+  if (!serial_header_sent) {
     Serial.println(header);
     serial_header_sent = true;
   }
@@ -389,15 +476,13 @@ void Controller_c::publishTelemetry(Robot_c &robot, RobotWifiAP_c &server,
     robot.surface.reading[4], signal, (unsigned int)mode,
     returning_from_dead_end ? 1U : 0U);
 
-  if (Serial) {
-    Serial.printf(
-      "%lu,%.2f,%.2f,%.5f,%d,%d,%ld,%ld,%u,%u,%u,%u,%u,%u,%u,%u\n",
-      timestamp_ms, odometry.pose.x, odometry.pose.y, odometry.pose.theta,
-      robot.getLeftMotorPWM(), robot.getRightMotorPWM(),
-      (long)robot.getLeftEncoderCount(), (long)robot.getRightEncoderCount(),
-      robot.surface.reading[0], robot.surface.reading[1],
-      robot.surface.reading[2], robot.surface.reading[3],
-      robot.surface.reading[4], signal, (unsigned int)mode,
-      returning_from_dead_end ? 1U : 0U);
-  }
+  Serial.printf(
+    "%lu,%.2f,%.2f,%.5f,%d,%d,%ld,%ld,%u,%u,%u,%u,%u,%u,%u,%u\n",
+    timestamp_ms, odometry.pose.x, odometry.pose.y, odometry.pose.theta,
+    robot.getLeftMotorPWM(), robot.getRightMotorPWM(),
+    (long)robot.getLeftEncoderCount(), (long)robot.getRightEncoderCount(),
+    robot.surface.reading[0], robot.surface.reading[1],
+    robot.surface.reading[2], robot.surface.reading[3],
+    robot.surface.reading[4], signal, (unsigned int)mode,
+    returning_from_dead_end ? 1U : 0U);
 }

@@ -7,16 +7,24 @@ class Controller_c {
   final int UPDATE_INTERVAL_MS = 10;
   final int TELEMETRY_INTERVAL_MS = 50;
   final int RECOVERY_TIMEOUT_MS = 5000;
+  final int MAX_RECOVERY_ATTEMPTS = 3;
   final float LINE_THRESHOLD = 1400;
   final float BASE_PWM = 30;
-  final float LINE_FOLLOW_GAIN = 0.01;
+  final float LINE_POSITION_GAIN = 6.0;
+  final float LINE_FOLLOW_MAX_CORRECTION = 12.0;
   final float RECOVERY_TURN_PWM = 35.0;
   final float U_TURN_PWM = 35.0;
+  final float U_TURN_BALANCE_KP = 0.06;
+  final float U_TURN_MAX_CORRECTION = 12.0;
   final float U_TURN_RAD = PI;
   final int WHITE_FORWARD_MS = 500;
+  final int LINE_REACQUIRE_CONFIRM_MS = 150;
   final int DEAD_END_PAUSE_MS = 1000;
   final float FINAL_X_MM = 125.0;
   final float FINAL_Y_MM = -47.0;
+  final float FINAL_X_TOLERANCE_MM = 20.0;
+  final float FINAL_HEADING_RAD = 3.0 * PI / 2.0;
+  final float FINAL_HEADING_TOLERANCE_RAD = radians(25.0);
 
   final int WAITING = 0;
   final int FOLLOWING = 1;
@@ -45,6 +53,7 @@ class Controller_c {
   long turnStartedMs = -1;
   long turnCompletedMs = -1;
   long lineReacquiredMs = -1;
+  long lineReacquireCandidateMs = -1;
   long validationCompletedMs = -1;
   float turnStartHeading = 0;
   float turnEndHeading = 0;
@@ -52,6 +61,9 @@ class Controller_c {
   float turnStartY = 0;
   float turnEndX = 0;
   float turnEndY = 0;
+  float turnStartLeftEncoder = 0;
+  float turnStartRightEncoder = 0;
+  int recoveryAttempts = 0;
 
   /** @brief Returns the controller to its inactive waiting state. */
   void reset() {
@@ -67,8 +79,11 @@ class Controller_c {
     lastTurn = -1.0;
     validationStartedMs = deadEndDetectedMs = turnStartedMs = -1;
     turnCompletedMs = lineReacquiredMs = validationCompletedMs = -1;
+    lineReacquireCandidateMs = -1;
     turnStartHeading = turnEndHeading = 0;
     turnStartX = turnStartY = turnEndX = turnEndY = 0;
+    turnStartLeftEncoder = turnStartRightEncoder = 0;
+    recoveryAttempts = 0;
   }
 
   int getSignal() {
@@ -130,6 +145,10 @@ class Controller_c {
     return anyLineDetected(robot);
   }
 
+  boolean centreLineDetected(RobotSimulation_c robot) {
+    return robot.surface.reading[2] >= LINE_THRESHOLD;
+  }
+
   boolean anyLineDetected(RobotSimulation_c robot) {
     for (int i = 0; i < robot.surface.reading.length; i++) {
       if (robot.surface.reading[i] >= LINE_THRESHOLD) return true;
@@ -162,6 +181,8 @@ class Controller_c {
         turnStartHeading = robot.odometry.pose.theta;
         turnStartX = robot.odometry.pose.x;
         turnStartY = robot.odometry.pose.y;
+        turnStartLeftEncoder = robot.odometry.encoders.left;
+        turnStartRightEncoder = robot.odometry.encoders.right;
         turnStartedMs = now;
         mode = TURNING_180;
         println("# sim_turn_started t_ms=" + now
@@ -179,6 +200,7 @@ class Controller_c {
         turnCompletedMs = now;
         returningFromDeadEnd = true;
         lineReacquisitionPending = true;
+        lineReacquireCandidateMs = -1;
         mode = FOLLOWING;
         whiteStartMs = -1;
         robot.setMotorPWM(0, 0);
@@ -187,7 +209,15 @@ class Controller_c {
           + " error_deg=" + nf(turnErrorDegrees(robot), 0, 2)
           + " centre_drift_mm=" + nf(turnCentreDriftMm(robot), 0, 3));
       } else {
-        robot.setMotorPWM(-U_TURN_PWM, U_TURN_PWM);
+        float leftProgress = abs(robot.odometry.encoders.left
+          - turnStartLeftEncoder);
+        float rightProgress = abs(robot.odometry.encoders.right
+          - turnStartRightEncoder);
+        float balanceCorrection = constrain(
+          (rightProgress - leftProgress) * U_TURN_BALANCE_KP,
+          -U_TURN_MAX_CORRECTION, U_TURN_MAX_CORRECTION);
+        robot.setMotorPWM(-(U_TURN_PWM + balanceCorrection),
+          U_TURN_PWM - balanceCorrection);
       }
       return;
     }
@@ -210,14 +240,22 @@ class Controller_c {
     }
 
     if (returningFromDeadEnd && mode == FOLLOWING) {
-      if (lineReacquisitionPending && anyDetected) {
-        lineReacquisitionPending = false;
-        lineReacquiredMs = now;
-        println("# sim_line_reacquired t_ms=" + now
-          + " reacquisition_ms=" + reacquisitionTimeMs());
+      if (lineReacquisitionPending) {
+        if (centreLineDetected(robot)) {
+          if (lineReacquireCandidateMs < 0) lineReacquireCandidateMs = now;
+          if (now - lineReacquireCandidateMs >= LINE_REACQUIRE_CONFIRM_MS) {
+            lineReacquisitionPending = false;
+            lineReacquiredMs = now;
+            println("# sim_line_reacquired t_ms=" + now
+              + " reacquisition_ms=" + reacquisitionTimeMs());
+          }
+        } else {
+          lineReacquireCandidateMs = -1;
+        }
       }
 
-      if (!firstRightJunctionSeen && rightBlack && centreBlack) {
+      if (!lineReacquisitionPending && !firstRightJunctionSeen
+        && rightBlack && centreBlack) {
         firstRightJunctionSeen = true;
         println("# sim_first_right_junction_detected t_ms=" + now);
       }
@@ -228,6 +266,19 @@ class Controller_c {
       }
 
       if (firstRightJunctionPassed && robot.odometry.pose.y <= FINAL_Y_MM) {
+        float finalXError = abs(robot.odometry.pose.x - FINAL_X_MM);
+        float finalHeadingError = abs(wrappedHeadingError(
+          robot.odometry.pose.theta, FINAL_HEADING_RAD));
+        if (finalXError > FINAL_X_TOLERANCE_MM
+          || finalHeadingError > FINAL_HEADING_TOLERANCE_RAD) {
+          mode = STOPPED;
+          robot.setMotorPWM(0, 0);
+          println("# sim_pf_gate_failed t_ms=" + now
+            + " x_error_mm=" + nf(finalXError, 0, 2)
+            + " heading_error_deg=" + nf(degrees(finalHeadingError), 0, 2));
+          return;
+        }
+
         validationCompletedMs = now;
         mode = VALIDATION_COMPLETE;
         robot.setMotorPWM(0, 0);
@@ -272,6 +323,15 @@ class Controller_c {
       whiteStartMs = -1;
       mode = SEARCHING;
       recoveryStartMs = now;
+      recoveryAttempts++;
+      println("# sim_line_search_started t_ms=" + now
+        + " attempt=" + recoveryAttempts);
+      if (recoveryAttempts > MAX_RECOVERY_ATTEMPTS) {
+        mode = STOPPED;
+        robot.setMotorPWM(0, 0);
+        println("# sim_line_recovery_limit t_ms=" + now);
+        return;
+      }
     }
 
     if (mode == SEARCHING && anyDetected) mode = FOLLOWING;
@@ -313,8 +373,21 @@ class Controller_c {
   }
 
   void applyLineFollowingPWM(RobotSimulation_c robot) {
-    float turn = (robot.surface.reading[1] - robot.surface.reading[3])
-      * LINE_FOLLOW_GAIN;
+    float[] sensorWeight = {2.0, 1.0, 0.0, -1.0, -2.0};
+    float weightedPosition = 0;
+    float totalStrength = 0;
+    for (int i = 0; i < robot.surface.reading.length; i++) {
+      float strength = max(0, robot.surface.reading[i] - LINE_THRESHOLD);
+      weightedPosition += sensorWeight[i] * strength;
+      totalStrength += strength;
+    }
+
+    float turn = 0;
+    if (totalStrength > 0) {
+      turn = weightedPosition / totalStrength * LINE_POSITION_GAIN;
+    }
+    turn = constrain(turn, -LINE_FOLLOW_MAX_CORRECTION,
+      LINE_FOLLOW_MAX_CORRECTION);
     if (abs(turn) > 0.1) lastTurn = turn;
     robot.setMotorPWM(BASE_PWM - turn, BASE_PWM + turn);
   }
@@ -364,6 +437,10 @@ class Controller_c {
   float finalPositionErrorMm(RobotSimulation_c robot) {
     return dist(FINAL_X_MM, FINAL_Y_MM,
       robot.odometry.pose.x, robot.odometry.pose.y);
+  }
+
+  float wrappedHeadingError(float heading, float target) {
+    return atan2(sin(heading - target), cos(heading - target));
   }
 
   /** @brief Simulator telemetry is rendered by Simulator/Graphing. */

@@ -1,0 +1,6 @@
+trial,source,status,start_x_mm,start_y_mm,start_theta_deg,dead_end_time_ms,odom_turn_deg,expected_physical_turn_deg,heading_error_deg,centre_drift_mm,reacquisition_ms,final_x_mm,final_y_mm,pf_error_mm,notes
+EXPECTED-PHYS-01 ,125,-66.5,90,1370,180.66,183.66,-3,1.9,60,123.21,-45.78,2.17 
+EXPECTED-PHYS-02 ,125,-66.5,90,1470,180.26,179.47,0.79,1.64,60,123.09,-43.32,4.15 
+EXPECTED-PHYS-03 ,125,-66.5,90,1390,180.18,179.82,0.36,1.74,60,125.84,-48.02,1.32 
+EXPECTED-PHYS-04 ,125,-66.5,90,1240,179.93,178.7,1.23,1.16,40,126.65,-48.68,2.36 
+EXPECTED-PHYS-05 ,125,-66.5,90,1420,180.18,179.6,0.58,1.04,50,127.33,-50.47,4.18 

@@ -26,19 +26,27 @@ class Controller_c {
     // Shared group experiment parameters.
     static const uint16_t LINE_THRESHOLD = 1400;
     static constexpr float BASE_PWM = 30.0f;
-    static constexpr float LINE_FOLLOW_GAIN = 0.01f;
+    static constexpr float LINE_POSITION_GAIN = 6.0f;
+    static constexpr float LINE_FOLLOW_MAX_CORRECTION = 12.0f;
     static constexpr float U_TURN_PWM = 35.0f;
+    static constexpr float U_TURN_BALANCE_KP = 0.06f;
+    static constexpr float U_TURN_MAX_CORRECTION = 12.0f;
     static constexpr float U_TURN_RAD = 3.14159265359f;
     static constexpr float START_X_MM = 125.0f;
     static constexpr float START_Y_MM = -66.5f;
     static constexpr float START_THETA_RAD = 1.57079632679f;
     static constexpr float FINAL_X_MM = 125.0f;
     static constexpr float FINAL_Y_MM = -47.0f;
+    static constexpr float FINAL_X_TOLERANCE_MM = 20.0f;
+    static constexpr float FINAL_HEADING_RAD = 4.71238898038f;
+    static constexpr float FINAL_HEADING_TOLERANCE_RAD = 0.43633231299f;
     static const unsigned long DEAD_END_PAUSE_MS = 1000;
     static const unsigned long WHITE_FORWARD_MS = 500;
+    static const unsigned long LINE_REACQUIRE_CONFIRM_MS = 150;
 
     // Safety limits do not alter the nominal group experiment.
     static const unsigned long RECOVERY_TIMEOUT_MS = 5000;
+    static const uint8_t MAX_RECOVERY_ATTEMPTS = 3;
     static const unsigned long TURN_TIMEOUT_MS = 6000;
     static const unsigned long VALIDATION_TIMEOUT_MS = 30000;
 
@@ -71,11 +79,13 @@ class Controller_c {
     unsigned long turn_start_ms;
     unsigned long turn_completed_ms;
     unsigned long line_reacquired_ms;
+    unsigned long line_reacquire_candidate_ms;
     bool white_timer_active;
     bool returning_from_dead_end;
     bool first_right_junction_seen;
     bool first_right_junction_passed;
     bool line_reacquisition_pending;
+    bool diagnostic_turn_only;
     float last_turn;
     float turn_start_heading;
     float turn_start_x;
@@ -83,11 +93,16 @@ class Controller_c {
     float turn_end_heading;
     float turn_end_x;
     float turn_end_y;
+    int32_t turn_start_left_count;
+    int32_t turn_start_right_count;
+    uint8_t recovery_attempts;
     bool serial_header_sent;
     bool wifi_header_sent;
 
     bool lineDetected(const Robot_c &robot) const;
+    bool centreLineDetected(const Robot_c &robot) const;
     bool deadEndPatternDetected(const Robot_c &robot) const;
+    float wrappedHeadingError(float heading, float target) const;
     bool startAutomaticValidation(Robot_c &robot, RobotWifiAP_c &server,
       unsigned long now);
     bool beginValidationTurn(Robot_c &robot, RobotWifiAP_c &server,
