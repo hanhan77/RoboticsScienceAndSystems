@@ -19,10 +19,11 @@ class Simulator {
   final float minimumZoom = 0.25;
   final float maximumZoom = 4.0;
   final int SANDBOX = 0, LIVE_COMPARISON = 1;
-  // Matched group Step 2 baseline: DN3 starts aligned with the black line.
-  final float validationStartX = 125.0;
-  final float validationStartY = -66.5;
-  final float validationStartTheta = HALF_PI;
+  // Step 3 approach: the straight segment after Step 1, facing the junction.
+  // The firmware itself uses a route-relative odometry origin at validation start.
+  final float validationStartX = 45.0;
+  final float validationStartY = -45.5;
+  final float validationStartTheta = 0.0;
 
   /** @brief Surface-image centre in world coordinates, in mm. */
   final float surfaceOffsetX;
@@ -289,7 +290,7 @@ class Simulator {
     resetLiveSession();
     robot.resetForRun(validationStartX, validationStartY,
       validationStartTheta, 0, 0);
-    controller.startDeadEndValidation(robot);
+    controller.startAutomaticValidation(robot);
     simulationTrail.clear();
     simulationTrail.add(new PVector(validationStartX, validationStartY));
     lastTrailSampleMs = robot.getMillis();
@@ -345,15 +346,21 @@ class Simulator {
       margin, margin + lineHeight * 2, contentWidth, lineHeight);
     text("Scenario phase: " + controller.phaseLabel(),
       margin, margin + lineHeight * 3, contentWidth, lineHeight);
-    text("Predicted turn: " + nf(controller.measuredTurnDegrees(robot), 0, 2)
-      + " deg   error: " + nf(controller.turnErrorDegrees(robot), 0, 2)
-      + " deg   centre drift: " + nf(controller.turnCentreDriftMm(robot), 0, 3)
+    text("Simulated U-turn: "
+      + (controller.uTurnStarted()
+        ? nf(controller.measuredTurnDegrees(robot), 0, 2) + " deg"
+        : "pending")
+      + "   cutoff residual: "
+      + (controller.uTurnStarted()
+        ? nf(controller.turnCutoffResidualDegrees(robot), 0, 2) + " deg"
+        : "pending")
+      + "   centre drift: " + nf(controller.uTurnCentreDriftMm(robot), 0, 3)
       + " mm",
       margin, margin + lineHeight * 4, contentWidth, lineHeight);
-    String reacquisition = controller.reacquisitionTimeMs() < 0
-      ? "pending" : controller.reacquisitionTimeMs() + " ms";
-    text("Line reacquisition: " + reacquisition
-      + "   P0: (125,-66.5), 90 deg   PF: (125,-47) mm",
+    String reacquisition = controller.uTurnReacquisitionTimeMs() < 0
+      ? "pending" : controller.uTurnReacquisitionTimeMs() + " ms";
+    text("U-turn line reacquisition: " + reacquisition
+      + "   Route: Step 3 → Step 2 → return to Step 3",
       margin, margin + lineHeight * 5, contentWidth, lineHeight);
     text(tcpStatus, margin, margin + lineHeight * 6, contentWidth, lineHeight);
     text(liveStatus(), margin, margin + lineHeight * 7, contentWidth, lineHeight);
@@ -460,30 +467,17 @@ class Simulator {
   }
 
   /**
-   * @brief Loads the group's surface_ter.png maze map or creates a fallback.
+   * @brief Loads the group's surface_v4.png maze map or creates a fallback.
    * @return A 1 pixel/mm surface image positioned using the configured offset.
    */
   PImage loadSurfaceImage() {
-    PImage image = loadImage("surface_ter.png");
-    if (image != null && image.width > 0 && image.height > 0) return image;
-
-    // A3 landscape is 420 x 297 mm. At 1 px/mm this generated test surface
-    // has the same physical dimensions as the printed student sheet.
-    image = createImage(420, 297, RGB);
-    image.loadPixels();
-    float circleRadius = 125.0;
-    float lineWidth = 19.0;
-    for (int py = 0; py < image.height; py++) {
-      for (int px = 0; px < image.width; px++) {
-        float dx = px - image.width / 2.0;
-        float dy = py - image.height / 2.0;
-        float distanceFromCentre = sqrt(dx * dx + dy * dy);
-        boolean onLine = abs(distanceFromCentre - circleRadius) <= lineWidth / 2.0;
-        image.pixels[py * image.width + px] = onLine ? color(0) : color(255);
-      }
+    PImage image = loadImage("surface_v4.png");
+    if (image != null && image.width > 0 && image.height > 0) {
+      println("# surface_map_loaded source=simulation name=surface_v4.png"
+        + " width_px=" + image.width + " height_px=" + image.height);
+      return image;
     }
-    image.updatePixels();
-    return image;
+    throw new IllegalStateException("Required Digital Twin map surface_v4.png could not be loaded.");
   }
 
   /** @brief Maintains the TCP connection and consumes bounded CSV input. */

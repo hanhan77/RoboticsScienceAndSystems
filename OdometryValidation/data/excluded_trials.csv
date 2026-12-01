@@ -1,0 +1,3 @@
+trial_id,reason,duration_ms,odom_turn_deg,diagnostic_use,source_file,source_start_line,source_end_line
+NOV19_TIMEOUT,immediate_validation_timeout,0,0.0,state-machine startup failure,step2_turn_diagnostic_01.csv,161,162
+CAL90-05,cable_snag_timeout_documented_in_frozen_analysis,3990,15.182808613171686,excluded from calibration statistics,calibration90_raw.txt,,
